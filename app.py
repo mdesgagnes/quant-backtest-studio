@@ -786,7 +786,9 @@ def _next_rebalance_for(run):
         nx = NR.next_rebalance(
             run["prices"], run["weights"], c.engine, c.costs, run["cash"],
             run.get("rebalance_dates"), run.get("open"), run.get("dividends"),
-            run.get("volume"), run.get("fx"), reference=run["result"])
+            run.get("volume"), run.get("fx"), reference=run["result"],
+            delistable_assets=({a for a in run["prices"].columns if "^" in str(a)}
+                               if c.data.source == "vqc" else None))
     except Exception as exc:
         err = str(exc)
     st.session_state["_nextrb"] = (run["stamp"], nx, err)
@@ -3517,7 +3519,8 @@ if bundle_locked:
             + '), whole shares, commission (5bps, VQC\u2019s own default), '
               'market impact (flat), cash rate (0) and management fee (0) '
               'all come from the bundle or match VQC\u2019s own defaults. '
-              'Only Slippage and Initial capital are adjustable here.</div>',
+              'Initial capital, slippage and cash reinvestment between '
+              'rebalances are adjustable here.</div>',
             unsafe_allow_html=True)
         capital = st.number_input("Initial capital ($)", 1_000, 1_000_000_000,
                                   int(e0.initial_capital), 10_000)
@@ -3527,6 +3530,30 @@ if bundle_locked:
             help="Charged on every trade regardless of size. Defaults to "
                  "5bps, VQC's own default -- set to 0 to match a VQC run "
                  "you deliberately made frictionless.")
+        _SWEEP_B = {"none": "Only at rebalances", "W": "Weekly", "M": "Monthly",
+                    "Q": "Quarterly"}
+        cash_sweep = st.selectbox(
+            "Reinvest cash between rebalances", list(_SWEEP_B),
+            key="cash_sweep_bundle", format_func=lambda k: _SWEEP_B[k],
+            help="Dividends and the cash left over by whole-share rounding wait "
+                 "for the next rebalance by default, which is what VQC's own "
+                 "backtest does. With a schedule, cash above the buffer is put "
+                 "back to work at each period end in between, at the same "
+                 "execution price as a rebalance: whole shares, buys only, "
+                 "toward the weights the bundle last targeted, filling the "
+                 "positions furthest below target first and never lifting one "
+                 "above it. Commission and slippage apply.")
+        if cash_sweep != "none":
+            _b1, _b2 = st.columns(2)
+            cash_buffer = _b1.number_input(
+                "Cash buffer (%)", 0.0, 50.0, 1.0, 0.25, key="cash_buffer_bundle",
+                help="Cash left uninvested after each reinvestment.") / 100.0
+            cash_sweep_thr = _b2.number_input(
+                "Or when cash exceeds (%)", 0.0, 100.0, 0.0, 0.5,
+                key="cash_thr_bundle",
+                help="Also reinvest, on the next session, whenever cash closes "
+                     "above this share of the portfolio. 0 turns the trigger "
+                     "off. Must be above the buffer.") / 100.0
 else:
     with st.sidebar.expander("Execution", expanded=False):
         rb_keys = list(REBALANCE_RULES.keys())
@@ -4900,22 +4927,47 @@ with tabs[3]:
             dial("Estimated cost",
                  f"{nx.cost / max(nx.portfolio_value, 1e-9) * 1e4:.1f} bps",
                  f"{nx.cost:,.0f} on the model portfolio")
+        # A new run resets the account size to its own model value: a figure
+        # typed for an earlier run would silently rescale this one's trades.
+        if st.session_state.get("_nx_acct_stamp") != run["stamp"]:
+            st.session_state["_nx_acct_stamp"] = run["stamp"]
+            st.session_state["nx_acct"] = float(round(nx.portfolio_value, 0))
         _acct = st.number_input(
             "Size the trades for an account of ($)", min_value=0.0,
-            value=float(round(nx.portfolio_value, 0)), step=1000.0,
-            key="nx_acct",
+            step=1000.0, key="nx_acct",
             help="Defaults to the model portfolio's value at the last close. "
-                 "Units and amounts scale in proportion; weights do not change.")
+                 "Units and amounts scale in proportion; weights do not change."
+                 + (" Scaled units are rounded to whole shares, buys down so "
+                    "they stay affordable." if nx.whole_shares else ""))
         _f = _acct / nx.portfolio_value if nx.portfolio_value > 0 else 0.0
         _t = nx.table.copy()
-        _t["Units to trade"] = _t["Units to trade"] * _f
-        _t["Units now"] = _t["Units now"] * _f
-        _t["Amount"] = _t["Amount"] * _f
+        _rescaled = abs(_f - 1.0) > 1e-6
+        if _rescaled:
+            _tr = _t["Units to trade"] * _f
+            _now = _t["Units now"] * _f
+            if nx.whole_shares:
+                # Whole shares stay whole: a buy rounds down so it can be
+                # paid for, a sell to the nearest share.
+                _tr = pd.Series(np.where(_tr > 0, np.floor(_tr + 1e-9),
+                                         np.round(_tr)), index=_t.index
+                                ).where(_t["Units to trade"].notna())
+                _now = _now.round()
+                _moved = _t["Action"].ne("") & _tr.notna()
+                _t.loc[_moved & (_tr == 0), "Action"] = "Hold"
+                _px = _t["Price"]
+                _t["Amount"] = np.where(_px.notna() & _tr.notna(), _tr * _px,
+                                        _t["Amount"] * _f)
+            else:
+                _t["Amount"] = _t["Amount"] * _f
+            _t["Units to trade"] = _tr
+            _t["Units now"] = _now
         def _pc(v):                      # no "-0.00%": a rounding dust of zero is zero
             return f"{(0.0 if abs(v) < 5e-7 else v) * 100:.2f}%"
 
-        def _mv(v, fmt):                 # an em dash where nothing moves
-            return "—" if (pd.isna(v) or abs(v) < 0.005) else fmt(v)
+        # Units and Amount read as numbers to the grid, which turns any text
+        # in them (an em dash) into "None": an unchanged row shows 0.
+        def _mv(v, fmt):
+            return "0" if (pd.isna(v) or abs(v) < 0.005) else fmt(v)
 
         _disp = pd.DataFrame({
             "Instrument": _t["Instrument"], "Action": _t["Action"],
@@ -4925,11 +4977,12 @@ with tabs[3]:
             "Change": _t["Change"].map(
                 lambda v: "—" if abs(v) < 5e-5 else f"{v*100:+.2f} pts"),
             "Units": _t["Units to trade"].map(
-                lambda v: _mv(v, lambda x: f"{x:+,.0f}" if abs(x) >= 10
+                lambda v: _mv(v, lambda x: f"{x:+,.0f}"
+                              if (abs(x) >= 10 or nx.whole_shares)
                               else f"{x:+,.2f}")),
             "Price": _t["Price"].map(lambda v: "" if pd.isna(v) else f"{v:,.2f}"),
             "Amount ($)": _t["Amount"].map(
-                lambda v: "—" if abs(v) < 0.5 else f"{v:+,.0f}"),
+                lambda v: "0" if (pd.isna(v) or abs(v) < 0.5) else f"{v:+,.0f}"),
         })
         st.dataframe(signed(_disp, ["Change", "Units", "Amount ($)"]),
                      use_container_width=True, hide_index=True)

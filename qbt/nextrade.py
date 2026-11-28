@@ -138,12 +138,15 @@ def next_rebalance(prices: pd.DataFrame,
                    dividends: Optional[pd.DataFrame] = None,
                    volume: Optional[pd.DataFrame] = None,
                    fx=None,
-                   reference: Optional[BacktestResult] = None) -> NextRebalance:
+                   reference: Optional[BacktestResult] = None,
+                   delistable_assets: Optional[set] = None) -> NextRebalance:
     """The trades the latest signal would make at the first session it can.
 
     `prices`, `weights` and the optional frames are the ones the backtest was
     run with (untrimmed). `reference` is its result, used only to check that
-    the replay reproduces the same history.
+    the replay reproduces the same history. `delistable_assets` is passed on
+    to the engine exactly as the backtest used it (a VQC export's caret
+    names), so delisting exits replay the same way.
     """
     prices = prices.sort_index()
     idx, assets = prices.index, list(prices.columns)
@@ -184,7 +187,8 @@ def next_rebalance(prices: pd.DataFrame,
 
     ext = run_backtest(p_ext, w_ext, engine, costs, cash_prices, "Next rebalance",
                        signals, open_prices=o_ext, dividends=d_ext, volume=v_ext,
-                       fx=fx)
+                       fx=fx, liquidate_on_delist=bool(delistable_assets),
+                       delistable_assets=delistable_assets)
 
     # --- Does the replay reproduce the original history? ----------------
     diff = 0.0
