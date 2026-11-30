@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import io
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,7 @@ from ..brand import BRAND, RED
 from . import config as CF
 from . import engine as E
 from . import export as X
+from . import onepager as OP
 from . import portfolio as P
 from . import report as RP
 from .bundle import load_bundle, load_macro, with_streams
@@ -489,6 +490,8 @@ def _run(inp, cfg):
     extra = [t for p in inp["bases"] for t in p.weights if t not in uploads]
     if inp["benchmark"] and inp["benchmark"] != "sleeve":
         extra.append(inp["benchmark"])
+    st.session_state["sr_ctx"] = {"tickers": tuple(sorted(set(tickers + extra))), "uploads": uploads,
+                                  "currency": inp["currency"]}
     try:
         b, reg = _bundle(tuple(sorted(set(tickers + extra))))
         b = with_streams(b, uploads, inp["currency"])
@@ -623,6 +626,172 @@ def _request_strip(rvs: List[E.Review]) -> None:
                 + "</div>", unsafe_allow_html=True)
 
 
+# ----------------------------------------------------------------------
+# The verdict and the one-page summary (qbt/security_review/onepager.py)
+# ----------------------------------------------------------------------
+_VERDICT_COLOUR = {"add": BRAND["gain"], "consider": "#C9B896", "not": RED}
+
+
+def _ctx_bundle():
+    """The bundle of the last run (cached prices plus uploaded streams)."""
+    ctx = st.session_state.get("sr_ctx")
+    if not ctx:
+        return None, None
+    b, reg = _bundle(ctx["tickers"])
+    return with_streams(b, ctx["uploads"], ctx["currency"]), reg
+
+
+def _profile_arg(rv: E.Review):
+    return rv.profile if rv.profile.custom else rv.profile.key
+
+
+def _verdicts(rvs: List[E.Review], cfg) -> Dict[str, Any]:
+    """Same-exposure mix and value added for each security in the first
+    portfolio (cheap: one constrained regression each)."""
+    key = st.session_state.get("sr_sig")
+    cache = st.session_state.get("sr_verdicts")
+    if cache and cache[0] == key:
+        return cache[1]
+    b, _ = _ctx_bundle()
+    out: Dict[str, Any] = {}
+    if b is not None:
+        rv = rvs[0]
+        for c in list(rv.results)[:6]:
+            try:
+                out[c] = OP.verdict_for(cfg, b, _profile_arg(rv), c)
+            except (CF.ConfigError, KeyError, ValueError) as exc:
+                out[c] = str(exc)
+    st.session_state["sr_verdicts"] = (key, out)
+    return out
+
+
+def _verdict_cards(rvs: List[E.Review], cfg) -> None:
+    vs = _verdicts(rvs, cfg)
+    if not vs:
+        return
+    cols = st.columns(min(len(vs), 3))
+    for i, (c, cv) in enumerate(vs.items()):
+        with cols[i % len(cols)]:
+            if isinstance(cv, str):
+                st.markdown(f'<div class="note"><b>{c}</b>: no verdict ({cv})</div>', unsafe_allow_html=True)
+                continue
+            va = cv.va
+            col = _VERDICT_COLOUR[cv.verdict]
+            recent = (f"<br>Last {va['recent_months']} months: <b>{va['alpha_recent']:+.1%}</b> a year "
+                      f"(t {va['t_recent']:.2f})" if va.get("recent_months") else "")
+            mer = (f"<br>MER {cv.mer:.2%} vs about {cv.mix_mer if cv.mix_mer is not None else 0.001:.2%} "
+                   f"for the mix" if cv.mer is not None else "")
+            low = (f'<br><span style="color:{RED};">Caution: the mix explains only {cv.mix.r2:.0%} of its '
+                   f'moves, so part of the value added may be exposure the basic ETFs miss.</span>'
+                   if cv.mix.r2 == cv.mix.r2 and cv.mix.r2 < OP.MIN_R2 else "")
+            st.markdown(
+                f'<div style="border-top:4px solid {col};background:rgba(255,255,255,.03);'
+                f'padding:.7rem .9rem;margin-bottom:.6rem;">'
+                f'<div style="font-size:.8rem;opacity:.7;">{c} in {RP.base_label(rvs[0])}</div>'
+                f'<div style="font-size:1.5rem;font-weight:700;color:{col};margin:.1rem 0 .3rem;">'
+                f'{OP.TXT["en"]["verdict"][cv.verdict]}</div>'
+                f'<div style="font-size:.85rem;line-height:1.45;">Behaves like '
+                f'<b>{OP.mix_text(cv.mix, "en")}</b> (R² {cv.mix.r2:.2f}).<br>'
+                f'Value added against that mix: <b>{va["alpha"]:+.1%}</b> a year, t {va["t"]:.2f} '
+                f'(about 2 needed){recent}{mer}{low}</div></div>', unsafe_allow_html=True)
+    st.caption("The same-exposure mix is the blend of the portfolio's holdings, the firm's building-block "
+               "ETFs and T-bills that "
+               "tracks the security most closely (returns-based style analysis). Add needs value added "
+               "with t ≥ 2; Consider, positive with t ≥ 1; otherwise the mix does the same job.")
+
+
+def _grid_table(cv, lang: str = "en") -> "pd.io.formats.style.Styler":
+    g = cv.grid
+    splits = list(dict.fromkeys(g["split"]))
+    rows, colours = [], []
+    for size in dict.fromkeys(g["size"]):
+        row, crow = {"Weight": f"{size:.0%}"}, [""]
+        for sp in splits:
+            r = g[(g["size"] == size) & (g["split"] == sp)].iloc[0]
+            lab = OP.split_label(sp, cv, "en")
+            if not r["feasible"]:
+                row[lab], c = "n/a", "#E9E2D4"
+            else:
+                row[lab] = (f"{r['d_cagr'] * 100:+.2f} · {r['d_sharpe']:+.2f} · {r['d_mdd'] * 100:+.1f}"
+                            .replace("-", "−"))
+                c = OP.tint(r["d_sharpe"])
+            crow.append(c)
+        rows.append(row)
+        colours.append(crow)
+    df = pd.DataFrame(rows)
+    sty = df.style.apply(lambda _: pd.DataFrame(
+        [[f"background-color:{c};color:#1A1A1A" if c else "" for c in cr] for cr in colours],
+        index=df.index, columns=df.columns), axis=None)
+    return sty
+
+
+def _one_pager(rvs: List[E.Review], cfg) -> None:
+    rv = rvs[0]
+    if len(rvs) > 1:
+        lab = {RP.base_label(r): r for r in rvs}
+        rv = lab[st.selectbox("Portfolio", list(lab), key="sr_op_base")]
+    cands = list(rv.results)
+    c1, c2, c3 = st.columns([3, 2, 2])
+    picks = c1.multiselect("Securities (at most two on the page)", cands, default=cands[:2],
+                           max_selections=2, key="sr_op_cands")
+    lang = c2.radio("Language", ["fr", "en"], horizontal=True, key="sr_op_lang",
+                    format_func=lambda x: "Français" if x == "fr" else "English")
+    sizes = c3.multiselect("Sizes", [0.05, 0.10, 0.15, 0.20], default=[0.05, 0.10, 0.15],
+                           format_func=lambda x: f"{x:.0%}", key="sr_op_sizes")
+    names, mer = {}, {}
+    if picks:
+        with st.expander("Names and fees shown on the page (optional)"):
+            st.caption("Uploaded return streams have no fund data: enter the MER here to show it. "
+                       "Leave 0 to use Yahoo's figure (ETFs) or to leave it out.")
+            for c in picks:
+                a, b_ = st.columns([3, 1])
+                names[c] = a.text_input(f"Name for {c}", c, key=f"sr_op_name_{c}")
+                m = b_.number_input(f"MER of {c} (%)", 0.0, 5.0, 0.0, 0.01, key=f"sr_op_mer_{c}")
+                if m > 0:
+                    mer[c] = m / 100
+    if st.button("Build the scenario grid and one-page summary", type="primary", key="sr_op_go",
+                 disabled=not picks or not sizes):
+        b, reg = _ctx_bundle()
+        if b is None:
+            st.error("Run the review first.")
+            return
+        with st.spinner(f"{len(picks) * len(sizes) * 6} scenarios, each with the security and its mix…"):
+            try:
+                op = OP.build(cfg, b, reg, _profile_arg(rv), picks, sorted(sizes),
+                              rebalance=rv.request.rebalance, mer=mer, names=names)
+            except (CF.ConfigError, KeyError, ValueError) as exc:
+                st.error(str(exc))
+                return
+        st.session_state["sr_op"] = (st.session_state.get("sr_sig"), op)
+    res = st.session_state.get("sr_op")
+    if not res:
+        return
+    if res[0] != st.session_state.get("sr_sig"):
+        st.caption("This summary was built for an earlier run; build it again to update it.")
+    op = res[1]
+    for n in op.notes:
+        st.warning(n)
+    for cv in op.candidates:
+        st.markdown(f"**{cv.name}** · {OP.TXT['en']['verdict'][cv.verdict]} · grid period {cv.grid_period}")
+        st.dataframe(_grid_table(cv), hide_index=True, width="stretch")
+        g = cv.grid[cv.grid["feasible"]]
+        if len(g):
+            st.caption(f"Each cell: change in return (pts a year) · change in Sharpe · change in max "
+                       f"drawdown (pts, + shallower); shading follows Sharpe. Replacing {cv.name} with its "
+                       f"mix in the same cell changes return by {g['edge_cagr'].min() * 100:+.2f} to "
+                       f"{g['edge_cagr'].max() * 100:+.2f} pts a year: that is all the fund itself adds.")
+    stem = "_".join(cv.ticker for cv in op.candidates) or "review"
+    stem = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in stem)
+    d1, d2 = st.columns(2)
+    d1.download_button("One-page summary (PDF)", _deferred(lambda _o=op, _l=lang: OP.pdf(_o, _l)),
+                       f"{stem}_{'synthese' if lang == 'fr' else 'summary'}.pdf", "application/pdf",
+                       key="sr_op_pdf", on_click="ignore", type="primary")
+    d2.download_button("Scenario grid (Excel)", _deferred(lambda _o=op, _l=lang: OP.workbook(_o, _l)),
+                       f"{stem}_scenario_grid.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       key="sr_op_xlsx", on_click="ignore")
+
+
 def render() -> None:
     cfg = _config()
     st.markdown('<div class="masthead"><div><h1>Security review</h1>'
@@ -654,16 +823,15 @@ def render() -> None:
     rv0 = rvs[0]
     n = 1
 
-    _step(n, "The answer", "One sentence per security and portfolio: what the portfolio gains or "
-                           "gives up by adding it.")
+    _step(n, "The verdict", "Does the security add anything that a low-cost mix with the same "
+                            "exposure would not?")
+    if pairs:
+        _verdict_cards(rvs, cfg)
     if pairs and len(pairs) <= 4:
-        for rv, c in pairs:
-            st.markdown(f'<div class="note" style="margin-bottom:.5rem;">{RP.headline(rv, c)}</div>',
-                        unsafe_allow_html=True)
-    elif pairs:
-        st.markdown(f'<div class="note">{len(pairs)} results: too many to read as sentences. They are '
-                    'one row each in the next table; click a column header to sort.</div>',
-                    unsafe_allow_html=True)
+        with st.expander("What adding it changes, in one sentence per result"):
+            for rv, c in pairs:
+                st.markdown(f'<div class="note" style="margin-bottom:.5rem;">{RP.headline(rv, c)}</div>',
+                            unsafe_allow_html=True)
     if "Not analysed" in summ:
         st.dataframe(_styled(summ["Not analysed"][0]), hide_index=True, width="stretch")
     n += 1
@@ -684,6 +852,12 @@ def render() -> None:
     _step(n, "Growth and drawdown", "The two portfolios' value and their falls from a previous peak.")
     _charts(rvs)
     n += 1
+    if pairs:
+        _step(n, "Scenario grid and one-page summary",
+              "Every size and bond/equity financing split at once, each against the same-exposure "
+              "mix, and the final verdict on one page (PDF, French or English).")
+        _one_pager(rvs, cfg)
+        n += 1
     _step(n, "Full report (Excel)", "")
     _downloads(rvs, cfg, sw, pairs)
     n += 1
