@@ -162,3 +162,51 @@ def test_french_number_format():
     assert OP._pct(0.0123, 1, True, "fr") == "+1,2 %"
     assert OP._pct(-0.0123, 1, True, "en") == "−1.2%"
     assert OP._num(0.00001, 2, True, "fr") == "0,00"
+
+
+# ----------------------------------------------------------------------
+# Sensitivity table (desk layout) and the PowerPoint deck
+# ----------------------------------------------------------------------
+def _op(world, cands=("USMV", "SPYCLONE")):
+    cfg, b, reg = world
+    return OP.build(cfg, b, reg, "balanced", list(cands), sizes=(0.05, 0.10, 0.15))
+
+
+def test_sensitivity_layout_and_colours(world):
+    op = _op(world, ("USMV",))
+    rows = OP.sensitivity(op.candidates[0], "fr")
+    assert len(rows) == 4 * 3                                   # 4 statistics x 3 sizes
+    assert [r["stat"] for r in rows[::3]] == ["d_cagr", "d_sharpe", "d_mdd", "d_vol"]
+    assert sum(r["first"] for r in rows) == 4 and sum(r["last"] for r in rows) == 4
+    assert list(rows[0]["cells"]) == list(OP.SENS_SPLITS)
+    # colour direction: a fall in volatility is good (green), a rise in return is good
+    assert OP._scale(-0.01, 0.01, True) == OP._scale(0.01, 0.01, False)
+    assert OP._scale(0.01, 0.01, True) == OP._scale(-0.01, 0.01, False)
+    assert OP._scale(0.0, 0.01, False) == "#FFFFFF"
+    pts = OP.reference_points(op.candidates[0], "fr")
+    assert len(pts) == 5 and all(isinstance(p, str) and p for p in pts)
+
+
+def test_deck_has_ten_slides_with_native_tables(world):
+    from pptx import Presentation
+    from qbt.security_review import onepager_pptx as PX
+    op = _op(world)
+    for lang in ("fr", "en"):
+        prs = Presentation(io.BytesIO(PX.pptx(op, lang)))
+        assert len(prs.slides) == 10
+        tables = [sh for s in prs.slides for sh in s.shapes if sh.has_table]
+        assert len(tables) == 4                                 # holdings, two sensitivity, drivers
+        sens = tables[1].table
+        assert len(sens.rows) == 2 + 12 and len(sens.columns) == 2 + len(OP.SENS_SPLITS)
+        for s in prs.slides:                                    # nothing off the slide
+            for sh in s.shapes:
+                assert sh.left >= 0 and sh.top >= 0
+                assert sh.left + sh.width <= prs.slide_width and sh.top + sh.height <= prs.slide_height
+
+
+def test_workbook_has_sensitivity_sheets(world):
+    from openpyxl import load_workbook
+    op = _op(world)
+    wb = load_workbook(io.BytesIO(OP.workbook(op, "fr")))
+    assert wb.sheetnames[0] == "Verdict"
+    assert "USMV sensitivity" in wb.sheetnames and "SPYCLONE sensitivity" in wb.sheetnames

@@ -25,6 +25,7 @@ from . import config as CF
 from . import engine as E
 from . import export as X
 from . import onepager as OP
+from . import onepager_pptx as PX
 from . import portfolio as P
 from . import report as RP
 from .bundle import load_bundle, load_macro, with_streams
@@ -701,28 +702,31 @@ def _verdict_cards(rvs: List[E.Review], cfg) -> None:
 
 
 def _grid_table(cv, lang: str = "en") -> "pd.io.formats.style.Styler":
-    g = cv.grid
-    splits = list(dict.fromkeys(g["split"]))
-    rows, colours = [], []
-    for size in dict.fromkeys(g["size"]):
-        row, crow = {"Weight": f"{size:.0%}"}, [""]
-        for sp in splits:
-            r = g[(g["size"] == size) & (g["split"] == sp)].iloc[0]
-            lab = OP.split_label(sp, cv, "en")
-            if not r["feasible"]:
-                row[lab], c = "n/a", "#E9E2D4"
-            else:
-                row[lab] = (f"{r['d_cagr'] * 100:+.2f} · {r['d_sharpe']:+.2f} · {r['d_mdd'] * 100:+.1f}"
-                            .replace("-", "−"))
-                c = OP.tint(r["d_sharpe"])
-            crow.append(c)
-        rows.append(row)
-        colours.append(crow)
-    df = pd.DataFrame(rows)
-    sty = df.style.apply(lambda _: pd.DataFrame(
-        [[f"background-color:{c};color:#1A1A1A" if c else "" for c in cr] for cr in colours],
-        index=df.index, columns=df.columns), axis=None)
-    return sty
+    """The desk's sensitivity layout: one block per statistic, sizes down,
+    financing splits across; green helps the client, red hurts; the
+    reference cell (10% at 50/50) in bold with a border."""
+    rows = OP.sensitivity(cv, lang)
+    T = OP.TXT[lang]
+    recs, fills, refs = [], [], []
+    for r in rows:
+        recs.append({T["s_stat"]: r["label"] if r["first"] else "", T["s_size"]: r["size_text"],
+                     **{sp: r["cells"][sp]["text"] for sp in OP.SENS_SPLITS}})
+        fills.append(["", ""] + [r["cells"][sp]["fill"] for sp in OP.SENS_SPLITS])
+        refs.append(["", ""] + ["ref" if r["ref_row"] and sp == OP.REF_SPLIT else "" for sp in OP.SENS_SPLITS])
+    df = pd.DataFrame(recs)
+
+    def css(_):
+        out = []
+        for fr, rr in zip(fills, refs):
+            row = []
+            for f, rf in zip(fr, rr):
+                c = f"background-color:{f};color:#1A1A1A" if f else ""
+                if rf:
+                    c += ";font-weight:700;border:2px solid #1A1A1A"
+                row.append(c)
+            out.append(row)
+        return pd.DataFrame(out, index=df.index, columns=df.columns)
+    return df.style.apply(css, axis=None)
 
 
 def _one_pager(rvs: List[E.Review], cfg) -> None:
@@ -773,16 +777,23 @@ def _one_pager(rvs: List[E.Review], cfg) -> None:
         st.warning(n)
     for cv in op.candidates:
         st.markdown(f"**{cv.name}** · {OP.TXT['en']['verdict'][cv.verdict]} · grid period {cv.grid_period}")
-        st.dataframe(_grid_table(cv), hide_index=True, width="stretch")
+        st.dataframe(_grid_table(cv), hide_index=True, width="stretch", height=37 * 13 + 3,
+                     column_config={OP.TXT["en"]["s_stat"]: st.column_config.TextColumn(width="large"),
+                                    OP.TXT["en"]["s_size"]: st.column_config.TextColumn(width="small")})
         g = cv.grid[cv.grid["feasible"]]
         if len(g):
-            st.caption(f"Each cell: change in return (pts a year) · change in Sharpe · change in max "
-                       f"drawdown (pts, + shallower); shading follows Sharpe. Replacing {cv.name} with its "
+            st.caption(f"Change against the portfolio without the fund. Green helps the client, red hurts; "
+                       f"bold: the reference scenario (10% financed 50/50). Replacing {cv.name} with its "
                        f"mix in the same cell changes return by {g['edge_cagr'].min() * 100:+.2f} to "
-                       f"{g['edge_cagr'].max() * 100:+.2f} pts a year: that is all the fund itself adds.")
+                       f"{g['edge_cagr'].max() * 100:+.2f} pts a year: that is all the fund itself adds. "
+                       f"Beta-neutral financing is in the Excel grid.")
     stem = "_".join(cv.ticker for cv in op.candidates) or "review"
     stem = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in stem)
-    d1, d2 = st.columns(2)
+    d1, d3, d2 = st.columns(3)
+    d3.download_button("Presentation (PowerPoint)", _deferred(lambda _o=op, _l=lang: PX.pptx(_o, _l)),
+                       f"{stem}_{'presentation' if lang == 'en' else 'presentation_fr'}.pptx",
+                       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                       key="sr_op_pptx", on_click="ignore")
     d1.download_button("One-page summary (PDF)", _deferred(lambda _o=op, _l=lang: OP.pdf(_o, _l)),
                        f"{stem}_{'synthese' if lang == 'fr' else 'summary'}.pdf", "application/pdf",
                        key="sr_op_pdf", on_click="ignore", type="primary")
@@ -855,7 +866,7 @@ def render() -> None:
     if pairs:
         _step(n, "Scenario grid and one-page summary",
               "Every size and bond/equity financing split at once, each against the same-exposure "
-              "mix, and the final verdict on one page (PDF, French or English).")
+              "mix, the final verdict on one page (PDF) and as a 10-slide deck (PowerPoint), French or English.")
         _one_pager(rvs, cfg)
         n += 1
     _step(n, "Full report (Excel)", "")

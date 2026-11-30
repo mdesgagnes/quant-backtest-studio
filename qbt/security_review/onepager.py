@@ -230,6 +230,7 @@ class CandidateVerdict:
     dist_yield: Optional[float] = None
     grid: Optional[pd.DataFrame] = None
     grid_period: str = ""
+    series: Optional[pd.Series] = None  # the security's monthly returns (CAD)
 
 
 @dataclass
@@ -292,7 +293,7 @@ def verdict_for(cfg: AllConfig, b: Bundle, profile, cand: str,
         dy = (b.yields.get(cand) or {}).get("dist_yield")
         dist_yield = dy if dy == dy else None
     return CandidateVerdict(cand, name or cand, mix, va, decide(va), st, ms, mer,
-                            _mix_mer(b, mix.weights), dist_yield)
+                            _mix_mer(b, mix.weights), dist_yield, series=c)
 
 
 def build(cfg: AllConfig, b: Bundle, regimes, profile, candidates: Sequence[str],
@@ -331,6 +332,17 @@ def build(cfg: AllConfig, b: Bundle, regimes, profile, candidates: Sequence[str]
 TXT = {
     "fr": {
         "verdict": {"add": "Ajouter", "consider": "À considérer", "not": "Non justifié"},
+        "s_cagr": "Δ Rendement (pts/an)", "s_sharpe": "Δ Sharpe",
+        "s_mdd": "Δ Perte max. (pts, + = moins profonde)", "s_vol": "Δ Volatilité (pts)",
+        "s_stat": "Statistique", "s_size": "Ajout", "s_fin": "Répartition du financement (obligations / actions)",
+        "s_title": "Analyse de sensibilité – ajout de {name} au profil {p}",
+        "s_ref": "Encadré : scénario de référence, 10 % financé 50/50.",
+        "rp_cagr_up": "Augmente le rendement de {v} pt par an", "rp_cagr_down": "Réduit le rendement de {v} pt par an",
+        "rp_sharpe_up": "Augmente le Sharpe de {v}", "rp_sharpe_down": "Réduit le Sharpe de {v}",
+        "rp_mdd_up": "Réduit la perte maximale de {v} pt", "rp_mdd_down": "Aggrave la perte maximale de {v} pt",
+        "rp_vol_down": "Réduit la volatilité de {v} pt", "rp_vol_up": "Augmente la volatilité de {v} pt",
+        "rp_edge": "Dont attribuable au fonds lui-même (par rapport au mélange équivalent) : {v} pt par an",
+        "en_gros": "En gros",
         "eyebrow": "Contrôle diligent · portefeuilles modèles · {d}",
         "title_not": "{names} : ne pas {pron} ajouter au portefeuille {p}",
         "title_add": "{names} : ajout justifié au portefeuille {p}",
@@ -341,10 +353,10 @@ TXT = {
         "banner_add": "<b>Recommandation : ajout justifié{which}.</b> La valeur ajoutée par rapport au mélange équivalent est positive et statistiquement claire.",
         "why": "Pourquoi", "numbers": "En chiffres", "impact": "Impact sur le portefeuille {p} {mix}",
         "impact_base": " (sans le fonds : rendement {cagr}, Sharpe {sh}, perte maximale {mdd})",
-        "grid_intro": "Colonnes : provenance des fonds, en % obligations / % actions. Lignes : poids ajouté. Chaque case : <b>variation du rendement annuel (pts)</b>, variation du ratio de Sharpe, variation de la perte maximale (pts ; positif = moins profonde).",
+        "grid_intro": "Un bloc par statistique ; lignes : poids ajouté ; colonnes : provenance des fonds (% obligations / % actions). Variation par rapport au portefeuille sans le fonds.",
         "size": "Poids", "beta": "β {b}/{e}",
         "grid_base": "Sans le fonds ({period}) : rendement {cagr}, Sharpe {sh}, perte max. {mdd}",
-        "legend_pos": "Sharpe amélioré", "legend_neg": "Sharpe détérioré", "legend_zero": "Effet négligeable",
+        "legend_pos": "Favorable au client", "legend_neg": "Défavorable", "legend_zero": "Effet négligeable",
         "legend_beta": "· β : financé selon l’exposition actions du fonds, le risque actions reste inchangé.",
         "b_mix": "<b>Se comporte comme {mix}.</b> Par rapport à ce mélange : {a} par an (t = {t} ; environ 2 est requis pour parler de valeur ajoutée).",
         "b_recent": "Sur les {n} derniers mois : {a} par an (t = {t}).",
@@ -370,6 +382,17 @@ TXT = {
     },
     "en": {
         "verdict": {"add": "Add", "consider": "Consider", "not": "Not warranted"},
+        "s_cagr": "Δ Return (pts/yr)", "s_sharpe": "Δ Sharpe",
+        "s_mdd": "Δ Max drawdown (pts, + = shallower)", "s_vol": "Δ Volatility (pts)",
+        "s_stat": "Statistic", "s_size": "Add", "s_fin": "Financing split (bonds / equities)",
+        "s_title": "Sensitivity analysis – adding {name} to the {p} profile",
+        "s_ref": "Boxed: reference scenario, 10% financed 50/50.",
+        "rp_cagr_up": "Raises return by {v} pts a year", "rp_cagr_down": "Lowers return by {v} pts a year",
+        "rp_sharpe_up": "Raises Sharpe by {v}", "rp_sharpe_down": "Lowers Sharpe by {v}",
+        "rp_mdd_up": "Makes the max drawdown {v} pts shallower", "rp_mdd_down": "Makes the max drawdown {v} pts deeper",
+        "rp_vol_down": "Lowers volatility by {v} pts", "rp_vol_up": "Raises volatility by {v} pts",
+        "rp_edge": "Of which the fund itself (against the same-exposure mix): {v} pts a year",
+        "en_gros": "In short",
         "eyebrow": "Due diligence · model portfolios · {d}",
         "title_not": "{names}: do not add to the {p} portfolio",
         "title_add": "{names}: addition to the {p} portfolio is warranted",
@@ -380,10 +403,10 @@ TXT = {
         "banner_add": "<b>Recommendation: addition warranted{which}.</b> Value added against the same-exposure mix is positive and statistically clear.",
         "why": "Why", "numbers": "In numbers", "impact": "Impact on the {p} {mix} portfolio",
         "impact_base": " (without the fund: return {cagr}, Sharpe {sh}, max drawdown {mdd})",
-        "grid_intro": "Columns: where the money comes from, % bonds / % equities. Rows: weight added. Each cell: <b>change in annual return (pts)</b>, change in Sharpe ratio, change in max drawdown (pts; positive = shallower).",
+        "grid_intro": "One block per statistic; rows: weight added; columns: where the money comes from (% bonds / % equities). Change against the portfolio without the fund.",
         "size": "Weight", "beta": "β {b}/{e}",
         "grid_base": "Without the fund ({period}): return {cagr}, Sharpe {sh}, max DD {mdd}",
-        "legend_pos": "Sharpe improved", "legend_neg": "Sharpe worse", "legend_zero": "Negligible",
+        "legend_pos": "Good for the client", "legend_neg": "Bad for the client", "legend_zero": "Negligible",
         "legend_beta": "· β: financed in line with the fund's equity exposure, so equity risk is unchanged.",
         "b_mix": "<b>Behaves like {mix}.</b> Against that mix: {a} a year (t = {t}; about 2 is needed to call it value added).",
         "b_recent": "Last {n} months: {a} a year (t = {t}).",
@@ -462,6 +485,77 @@ def split_label(lab: str, cv: CandidateVerdict, lang="fr") -> str:
 
 
 # ----------------------------------------------------------------------
+# Sensitivity table: one statistic per block, size x financing split
+# (the layout the desk uses: Δ CAGR, Δ Sharpe, Δ max drawdown, Δ volatility)
+# ----------------------------------------------------------------------
+SENS_SPLITS = ("100/0", "75/25", "50/50", "25/75", "0/100")
+REF_SIZE, REF_SPLIT = 0.10, "50/50"     # the reference cell, boxed
+# key, label key, multiplier, decimals, lower is better
+SENS_STATS = (("d_cagr", "s_cagr", 100, 2, False), ("d_sharpe", "s_sharpe", 1, 3, False),
+              ("d_mdd", "s_mdd", 100, 2, False), ("d_vol", "s_vol", 100, 2, True))
+SCALE_GOOD, SCALE_BAD, SCALE_ZERO = (0x63, 0xBE, 0x7B), (0xF8, 0x69, 0x6B), (0xFF, 0xFF, 0xFF)
+
+
+def _scale(v: float, top: float, lower_better: bool) -> str:
+    """Excel-style two-colour scale around zero, per statistic block."""
+    if v is None or v != v or top <= 0:
+        return "#FFFFFF"
+    t = min(abs(v) / top, 1.0) * 0.9
+    good = (v < 0) if lower_better else (v > 0)
+    end = SCALE_GOOD if good else SCALE_BAD
+    return "#%02X%02X%02X" % tuple(int(a + (b - a) * t) for a, b in zip(SCALE_ZERO, end))
+
+
+def sensitivity(cv: "CandidateVerdict", lang: str = "fr") -> List[Dict[str, Any]]:
+    """Rows of the sensitivity table: one per (statistic, size), with the
+    formatted value, raw value and fill colour of each financing split."""
+    g = cv.grid if cv.grid is not None else pd.DataFrame()
+    if g.empty:
+        return []
+    T = TXT[lang]
+    sizes = list(dict.fromkeys(g["size"]))
+    rows = []
+    for key, lab, mult, dp, lower in SENS_STATS:
+        block = g[g["feasible"] & g["split"].isin(SENS_SPLITS)]
+        top = float(block[key].abs().max()) if len(block) else 0.0
+        for size in sizes:
+            cells = {}
+            for sp in SENS_SPLITS:
+                r = g[(abs(g["size"] - size) < 1e-9) & (g["split"] == sp)]
+                if r.empty or not bool(r.iloc[0]["feasible"]):
+                    cells[sp] = {"text": T["na"], "value": None, "fill": "#E9E2D4"}
+                    continue
+                v = float(r.iloc[0][key])
+                cells[sp] = {"text": _num(v * mult, dp, True, lang), "value": v,
+                             "fill": _scale(v, top, lower)}
+            rows.append({"stat": key, "label": T[lab], "size": size,
+                         "size_text": _num(size * 100, 0, False, lang) + (" %" if lang == "fr" else "%"),
+                         "cells": cells, "first": size == sizes[0], "last": size == sizes[-1],
+                         "ref_row": abs(size - REF_SIZE) < 1e-9})
+    return rows
+
+
+def reference_points(cv: "CandidateVerdict", lang: str = "fr") -> List[str]:
+    """The reference cell (10% at 50/50) in four plain sentences."""
+    g = cv.grid
+    if g is None or g.empty:
+        return []
+    r = g[(abs(g["size"] - REF_SIZE) < 1e-9) & (g["split"] == REF_SPLIT) & g["feasible"]]
+    if r.empty:
+        return []
+    r = r.iloc[0]
+    T = TXT[lang]
+    up = lambda v: v > 0
+    pts = lambda v, dp=2: _num(abs(v) * 100, dp, False, lang)
+    return [T["rp_cagr_up" if up(r["d_cagr"]) else "rp_cagr_down"].format(v=pts(r["d_cagr"])),
+            T["rp_sharpe_up" if up(r["d_sharpe"]) else "rp_sharpe_down"].format(
+                v=_num(abs(r["d_sharpe"]), 3, False, lang)),
+            T["rp_mdd_up" if up(r["d_mdd"]) else "rp_mdd_down"].format(v=pts(r["d_mdd"])),
+            T["rp_vol_down" if r["d_vol"] < 0 else "rp_vol_up"].format(v=pts(r["d_vol"])),
+            T["rp_edge"].format(v=_num(r["edge_cagr"] * 100, 2, True, lang))]
+
+
+# ----------------------------------------------------------------------
 # PDF (reportlab, one Letter page)
 # ----------------------------------------------------------------------
 INK, RED, SAND, MUTED, CHAR, RULE = "#1A1A1A", "#E41C23", "#F5F0E7", "#6B655C", "#3F3A34", "#DED8CC"
@@ -501,6 +595,48 @@ def _fonts() -> Tuple[str, str]:
 def _today(lang: str) -> str:
     d = date.today()
     return f"{MONTHS_FR[d.month - 1]} {d.year}" if lang == "fr" else f"{d:%B %Y}"
+
+
+def _sens_table(cv: "CandidateVerdict", gw: float, lang: str, st: Dict[str, Any], narrow: bool):
+    """The desk's sensitivity layout as a reportlab table."""
+    from reportlab.lib import colors
+    from reportlab.lib.units import inch
+    from reportlab.platypus import Paragraph, Table, TableStyle
+    T = TXT[lang]
+    rows_ = sensitivity(cv, lang)
+    lab_w = (0.84 if narrow else 2.3) * inch
+    size_w = (0.42 if narrow else 0.6) * inch
+    sw = (gw - lab_w - size_w) / len(SENS_SPLITS)
+    from reportlab.lib.styles import ParagraphStyle
+    hd = ParagraphStyle("sh", parent=st["th"], textColor=colors.HexColor("#F5F0E7"))
+    lab_st = ParagraphStyle("sl", parent=st["cell"], alignment=0, fontSize=6.6 if narrow else 7.6,
+                            leading=7.8 if narrow else 9)
+    cell = ParagraphStyle("sc", parent=st["cell"], fontSize=6.8 if narrow else 7.6)
+    data = [[Paragraph(T["s_stat"], hd), Paragraph(T["s_size"], hd), Paragraph(T["s_fin"], hd)] + [""] * 4,
+            ["", ""] + [Paragraph(sp, hd) for sp in SENS_SPLITS]]
+    sty = [("BACKGROUND", (0, 0), (-1, 1), colors.HexColor(INK)), ("SPAN", (0, 0), (0, 1)),
+           ("SPAN", (1, 0), (1, 1)), ("SPAN", (2, 0), (-1, 0)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+           ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+           ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2)]
+    for k, r in enumerate(rows_):
+        ri = k + 2
+        line = [Paragraph(f"<b>{r['label']}</b>", lab_st) if r["first"] else "", Paragraph(r["size_text"], cell)]
+        for ci, sp in enumerate(SENS_SPLITS, 2):
+            c = r["cells"][sp]
+            ref = r["ref_row"] and sp == REF_SPLIT
+            line.append(Paragraph(f"<b>{c['text']}</b>" if ref else c["text"], cell))
+            sty.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor(c["fill"])))
+            if ref:
+                sty.append(("BOX", (ci, ri), (ci, ri), 1.1, colors.HexColor(INK)))
+        data.append(line)
+        if r["first"]:
+            n_rows = sum(1 for x in rows_ if x["stat"] == r["stat"])
+            sty.append(("SPAN", (0, ri), (0, ri + n_rows - 1)))
+        if r["last"]:
+            sty.append(("LINEBELOW", (0, ri), (-1, ri), 0.8, colors.HexColor(INK)))
+    t = Table(data, colWidths=[lab_w, size_w] + [sw] * len(SENS_SPLITS))
+    t.setStyle(TableStyle(sty))
+    return t
 
 
 def pdf(op: OnePager, lang: str = "fr") -> bytes:
@@ -632,30 +768,6 @@ def pdf(op: OnePager, lang: str = "fr") -> bytes:
     grids = []
     for i, cv in enumerate(cvs):
         g = cv.grid if cv.grid is not None else pd.DataFrame()
-        splits = list(dict.fromkeys(g["split"])) if len(g) else []
-        sizes = list(dict.fromkeys(g["size"])) if len(g) else []
-        hdr = [Paragraph(T["size"], st["th"])] + [Paragraph(split_label(s, cv, lang), st["th"]) for s in splits]
-        rows, styles = [hdr], []
-        for ri, size in enumerate(sizes, 1):
-            row = [Paragraph(f"<b>{_num(size * 100, 0, False, lang)}{chr(160) if lang == 'fr' else ''}%</b>", st["cell"])]
-            for ci, sp in enumerate(splits, 1):
-                r = g[(g["size"] == size) & (g["split"] == sp)].iloc[0]
-                if not r["feasible"]:
-                    row.append(Paragraph(T["na"], st["cell"]))
-                    styles.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#E9E2D4")))
-                    continue
-                row.append(Paragraph(f"<b>{_num(r['d_cagr'] * 100, 2, True, lang)}</b><br/>"
-                                     f"{_num(r['d_sharpe'], 2, True, lang)}<br/>{_num(r['d_mdd'] * 100, 1, True, lang)}",
-                                     st["cell"]))
-                styles.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor(tint(r["d_sharpe"]))))
-            rows.append(row)
-        n = max(len(splits), 1)
-        first = 0.5 * inch if len(cvs) == 1 else 0.42 * inch
-        t = Table(rows, colWidths=[first] + [(gw - first) / n] * n)
-        t.setStyle(TableStyle([("GRID", (1, 1), (-1, -1), 0.6, colors.HexColor("#E6DFD1")),
-                               ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 2),
-                               ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5), ("LEFTPADDING", (0, 0), (-1, -1), 1),
-                               ("RIGHTPADDING", (0, 0), (-1, -1), 1)] + styles))
         col = CHAR if i == 0 else RED
         gt_ = ParagraphStyle("gt%d" % i, parent=st["gt"], textColor=colors.HexColor(col))
         lab = f"{cv.name} · " + (f"actions {_num(cv.mix.equity_share * 100, 0, False, lang)} %"
@@ -669,14 +781,14 @@ def pdf(op: OnePager, lang: str = "fr") -> bytes:
         cap = Table([[Paragraph(lab, gt_)]], colWidths=[gw])
         cap.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 1.5, colors.HexColor(col)),
                                  ("LEFTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
-        grids.append([cap, Spacer(1, 2), t])
+        grids.append([cap, Spacer(1, 2), _sens_table(cv, gw, lang, st, len(cvs) > 1)])
     if grids:
         gt = Table([grids], colWidths=[gw + (0.14 * inch if len(grids) > 1 else 0)] * len(grids))
         gt.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                                 ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         flow.append(gt)
-    leg = (f'<font color="#7FB9A3">■</font> {T["legend_pos"]}   <font color="#E39A90">■</font> {T["legend_neg"]}   '
-           f'<font color="#D9D2C2">■</font> {T["legend_zero"]}   {T["legend_beta"]}')
+    leg = (f'<font color="#63BE7B">■</font> {T["legend_pos"]}   <font color="#F8696B">■</font> {T["legend_neg"]}   '
+           f'· {T["s_ref"]}')
     flow += [Spacer(1, 3), Paragraph(leg, st["small"])]
 
     # how to read
@@ -748,4 +860,59 @@ def workbook(op: OnePager, lang: str = "fr") -> bytes:
         ws = xw.book["Verdict"]
         for col in ws.columns:
             ws.column_dimensions[col[0].column_letter].width = 18
+        for cv in op.candidates:
+            _sens_sheet(xw.book, cv, op, lang)
+        xw.book.move_sheet("Verdict", offset=-len(xw.book.sheetnames))
     return buf.getvalue()
+
+
+def _sens_sheet(wb, cv: CandidateVerdict, op: OnePager, lang: str) -> None:
+    """The sensitivity table on its own sheet, in the desk's layout."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    rows = sensitivity(cv, lang)
+    if not rows:
+        return
+    T = TXT[lang]
+    ws = wb.create_sheet(f"{cv.ticker[:18]} sensitivity", 1)
+    p = PROFILE_FR.get(op.profile_label, op.profile_label) if lang == "fr" else op.profile_label
+    ws["A1"] = T["s_title"].format(name=cv.name, p=f"{p} {op.profile_mix}")
+    ws["A1"].font = Font(bold=True, size=14, color=RED[1:])
+    ws["A2"] = T["grid_intro"] + " " + T["s_ref"]
+    ws["A2"].font = Font(italic=True, color=MUTED[1:])
+    dark = PatternFill("solid", fgColor=INK[1:])
+    white = Font(bold=True, color="F5F0E7")
+    ws.cell(4, 1, T["s_stat"]); ws.cell(4, 2, T["s_size"]); ws.cell(4, 3, T["s_fin"])
+    ws.merge_cells(start_row=4, start_column=3, end_row=4, end_column=2 + len(SENS_SPLITS))
+    for j, sp in enumerate(SENS_SPLITS, 3):
+        ws.cell(5, j, sp)
+    for r in (4, 5):
+        for j in range(1, 3 + len(SENS_SPLITS)):
+            c = ws.cell(r, j)
+            c.fill, c.font = dark, white
+            c.alignment = Alignment(horizontal="center" if j > 1 else "left")
+    thin, thick = Side(style="thin", color=INK[1:]), Side(style="medium", color=INK[1:])
+    for k, r in enumerate(rows):
+        ri = 6 + k
+        ws.cell(ri, 1, r["label"]).font = Font(bold=r["first"])
+        ws.cell(ri, 2, r["size_text"]).alignment = Alignment(horizontal="center")
+        for j, sp in enumerate(SENS_SPLITS, 3):
+            c = r["cells"][sp]
+            cell = ws.cell(ri, j, c["text"])
+            cell.fill = PatternFill("solid", fgColor=c["fill"][1:])
+            cell.alignment = Alignment(horizontal="center")
+            if r["ref_row"] and sp == REF_SPLIT:
+                cell.font = Font(bold=True, italic=True)
+                cell.border = Border(left=thick, right=thick, top=thick, bottom=thick)
+        if r["last"]:
+            for j in range(1, 3 + len(SENS_SPLITS)):
+                b = ws.cell(ri, j).border
+                ws.cell(ri, j).border = Border(left=b.left, right=b.right, top=b.top, bottom=thin)
+    pts = reference_points(cv, lang)
+    ri = 7 + len(rows)
+    ws.cell(ri, 1, T["en_gros"] + " (10 %, 50/50)" if lang == "fr" else T["en_gros"] + " (10%, 50/50)").font = Font(bold=True)
+    for i, t in enumerate(pts, 1):
+        ws.cell(ri + i, 1, f"{i}. {t}")
+    ws.column_dimensions["A"].width = 40
+    ws.column_dimensions["B"].width = 8
+    for j in range(3, 3 + len(SENS_SPLITS)):
+        ws.column_dimensions[chr(64 + j)].width = 11
