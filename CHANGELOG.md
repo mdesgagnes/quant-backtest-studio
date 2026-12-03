@@ -7,6 +7,7 @@
 
 ### Added
 - **Equity sleeve mix in the Security review.** Under Investor profile, an "Equity sleeve mix" expander sets the split of the equity portion across the equity building blocks (US, Canada, EAFE, EM). It applies to every preset profile and the profile sweep for that review; custom profiles are untouched. A mix that does not add to 100% is scaled, with a warning; "Reset to firm default" restores `config/profiles.yaml`. The mix is shown in the request strip and the export's Request table. `ProfilesConfig.with_equity_mix` / `AllConfig.with_equity_mix`; 1 test.
+- **Equity sleeve mix in the Backtest.** Each "Load an investor profile" picker (Fixed Weights model, and the "Blend of several" benchmark) has its own "Equity sleeve mix" expander, firm default 40/40/20. Changing it refills the weights of the chosen preset profile (and, for the model, adds any new ticker such as XEC.TO to the symbols); the model and the benchmark can use different mixes. Same scaling warning and reset as the Security review. `profile_weights.profiles(equity_mix)`, `profile_weights.mix_from_percent`; 1 test.
 
 ## Unreleased: `feature/vqc-bundle` (2026-11-21)
 

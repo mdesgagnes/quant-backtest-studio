@@ -2619,10 +2619,32 @@ if source == "Return stream":
 _KEEP_TYPED = "(keep the weights typed below)"
 
 
+def _eq_mix_pct(sel_key: str) -> Dict[str, float]:
+    """The equity sleeve mix inputs of one profile picker, in percent
+    (the firm default from config/profiles.yaml until changed)."""
+    pc = PROFW.config()
+    if pc is None:
+        return {}
+    return {k: float(st.session_state.get(f"{sel_key}_eqmix_{k}", pc.equity_mix.get(k, 0.0) * 100))
+            for k in pc.equity_blocks()}
+
+
+def _reset_eq_mix(sel_key: str, target_key: str, universe: bool) -> None:
+    pc = PROFW.config()
+    for k in (pc.equity_blocks() if pc else {}):
+        st.session_state.pop(f"{sel_key}_eqmix_{k}", None)
+    _apply_profile(sel_key, target_key, universe)
+
+
 def _apply_profile(sel_key: str, target_key: str, universe: bool) -> None:
     """Runs before the page is redrawn: fills the weights box from the
-    chosen profile and, for the model, adds its tickers to the symbols."""
-    prof = PROFW.profiles().get(st.session_state.get(sel_key))
+    chosen profile (with this picker's equity sleeve mix) and, for the
+    model, adds its tickers to the symbols."""
+    try:
+        opts = PROFW.profiles(PROFW.mix_from_percent(_eq_mix_pct(sel_key)))
+    except ValueError:
+        opts = PROFW.profiles()
+    prof = opts.get(st.session_state.get(sel_key))
     if prof is None:
         return
     st.session_state[target_key] = PROFW.weights_spec(prof)
@@ -2645,6 +2667,33 @@ def _profile_picker(sel_key: str, target_key: str, universe: bool, label: str) -
              "profiles saved there). The weights below are filled in and stay "
              "editable" + ("; the profile's tickers are added to the symbols and the "
                            "investable universe." if universe else "."))
+    pc = PROFW.config()
+    pct = _eq_mix_pct(sel_key)
+    mix = PROFW.mix_from_percent(pct)
+    changed = bool(mix) and not (
+        set(mix) == set(pc.equity_mix)
+        and all(abs(mix[k] - pc.equity_mix[k]) < 1e-9 for k in mix))
+    with st.sidebar.expander("Equity sleeve mix" + (" (changed)" if changed else ""),
+                             expanded=changed):
+        st.caption("How a preset profile's equity share is split. Firm default: "
+                   + pc.describe_equity_mix() + ". Changing it refills the weights of "
+                   "the profile chosen above (saved custom profiles are not affected).")
+        for k, blk in pc.equity_blocks().items():
+            st.number_input(f"{blk.label} ({blk.ticker}), %", 0.0, 100.0,
+                            pc.equity_mix.get(k, 0.0) * 100, 5.0, key=f"{sel_key}_eqmix_{k}",
+                            on_change=_apply_profile, args=(sel_key, target_key, universe))
+        tot = sum(pct.values())
+        if tot <= 0:
+            st.warning("The equity mix adds to 0%: the firm default is used.")
+        elif abs(tot - 100) > 1e-6:
+            st.warning(f"The equity mix adds to {tot:.1f}%, not 100%: each share is scaled "
+                       f"by 100 / {tot:.1f}.")
+        st.button("Reset to firm default", key=f"{sel_key}_eqmix_reset", disabled=not changed,
+                  on_click=_reset_eq_mix, args=(sel_key, target_key, universe))
+    try:
+        opts = PROFW.profiles(mix)
+    except ValueError:
+        pass
     prof = opts.get(st.session_state.get(sel_key))
     if prof is not None:
         st.sidebar.markdown(
@@ -2652,8 +2701,8 @@ def _profile_picker(sel_key: str, target_key: str, universe: bool, label: str) -
             + f'. The Security review rebalances profiles {prof.rebalance}: set Rebalance '
             + ('(Execution, below) ' if universe else '(Benchmark rebalance) ')
             + 'to match. The Backtest uses each ETF\'s own history, with no proxy splicing: '
-              'start after the youngest holding\'s first price (VFV.TO late 2012, XEF.TO and '
-              'XEC.TO 2013) for a fully invested portfolio.</div>', unsafe_allow_html=True)
+              'start after the youngest holding\'s first price (VFV.TO late 2012, XEF.TO '
+              '2013, XEC.TO 2013 if EM is in the mix) for a fully invested portfolio.</div>', unsafe_allow_html=True)
 
 
 price_import: Optional["PI.ImportResult"] = None

@@ -8,18 +8,37 @@ list instead of typed each time. The profiles stay defined in one place.
 """
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from .security_review.config import ConfigError, Profile, load_profiles
+from .security_review.config import ConfigError, Profile, ProfilesConfig, load_profiles
 
 
-def profiles() -> Dict[str, Profile]:
-    """Label -> profile: the presets first, then saved custom profiles."""
+def config() -> Optional[ProfilesConfig]:
     try:
-        pc = load_profiles()
+        return load_profiles()
     except (ConfigError, OSError):
+        return None
+
+
+def profiles(equity_mix: Optional[Dict[str, float]] = None) -> Dict[str, Profile]:
+    """Label -> profile: the presets first, then saved custom profiles.
+    `equity_mix` (equity block key -> share, summing to 1) replaces the
+    configured equity sleeve mix in the preset profiles."""
+    pc = config()
+    if pc is None:
         return {}
+    if equity_mix:
+        pc = pc.with_equity_mix(equity_mix)
     return {p.describe(): p for p in pc.profiles.values()}
+
+
+def mix_from_percent(pct: Dict[str, float]) -> Optional[Dict[str, float]]:
+    """Percent inputs per equity block -> shares summing to 1 (scaled when
+    they do not add to 100); None when they add to 0."""
+    tot = sum(max(float(v), 0.0) for v in pct.values())
+    if tot <= 0:
+        return None
+    return {k: float(v) / tot for k, v in pct.items() if float(v) > 0}
 
 
 def weights_spec(p: Profile) -> str:

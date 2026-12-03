@@ -32,3 +32,17 @@ def test_spec_round_trips_through_both_backtest_readers():
 def test_merge_tickers_keeps_existing_symbols():
     out = PW.merge_tickers("XIC.TO, ZEB.TO", ["XIC.TO", "XBB.TO"]).split("\n")
     assert out == ["XIC.TO", "ZEB.TO", "XBB.TO"]
+
+
+def test_profiles_with_another_equity_mix():
+    mix = PW.mix_from_percent({"us_equity": 50, "canadian_equity": 30, "intl_equity": 15,
+                               "em_equity": 5})
+    p = PW.profiles(mix)["Balanced (60% equity / 40% bonds)"]
+    assert p.weights == pytest.approx({"VFV.TO": 0.30, "XIC.TO": 0.18, "XEF.TO": 0.09,
+                                       "XEC.TO": 0.03, "XBB.TO": 0.40})
+    assert PW.weights_spec(p) == "VFV.TO:0.3, XIC.TO:0.18, XEF.TO:0.09, XEC.TO:0.03, XBB.TO:0.4"
+    # inputs that do not add to 100 are scaled; all zero means no override
+    assert PW.mix_from_percent({"us_equity": 60, "canadian_equity": 60}) == pytest.approx(
+        {"us_equity": 0.5, "canadian_equity": 0.5})
+    assert PW.mix_from_percent({"us_equity": 0, "canadian_equity": 0}) is None
+    assert PW.profiles(None)["Balanced (60% equity / 40% bonds)"].weights["VFV.TO"] == pytest.approx(0.24)
