@@ -33,21 +33,21 @@ The page, the command line and this document follow the same six steps (`qbt/sec
 | Emerging markets | XEC.TO | EEM (USD -> CAD) | 2013-05 |
 | Canadian aggregate bonds | XBB.TO | none | 2000-12 |
 
-Equity portion: Canadian 30%, US 45%, international 20%, EM 5%. Bond portion: XBB.TO 100%.
+Equity portion (firm default, `equity_mix` in `config/profiles.yaml`): US 40%, Canadian 40%, international developed (EAFE) 20%, no emerging markets. Bond portion: XBB.TO 100%. The Security review sidebar ("Equity sleeve mix", under Investor profile) can apply another split of the equity portion, EM included, to every preset profile for one review; the request strip and the export's Request table then show the mix used.
 
 | Profile | Equity / bonds | XIC.TO | VFV.TO | XEF.TO | XEC.TO | XBB.TO |
 |---|---|---|---|---|---|---|
-| 100% Equities | 100/0 | 30.0% | 45.0% | 20.0% | 5.0% | 0% |
-| Max Growth | 80/20 | 24.0% | 36.0% | 16.0% | 4.0% | 20% |
-| Growth | 70/30 | 21.0% | 31.5% | 14.0% | 3.5% | 30% |
-| Balanced | 60/40 | 18.0% | 27.0% | 12.0% | 3.0% | 40% |
-| Conservative | 40/60 | 12.0% | 18.0% | 8.0% | 2.0% | 60% |
-| Income | 30/70 | 9.0% | 13.5% | 6.0% | 1.5% | 70% |
+| 100% Equities | 100/0 | 40.0% | 40.0% | 20.0% | 0% | 0% |
+| Max Growth | 80/20 | 32.0% | 32.0% | 16.0% | 0% | 20% |
+| Growth | 70/30 | 28.0% | 28.0% | 14.0% | 0% | 30% |
+| Balanced | 60/40 | 24.0% | 24.0% | 12.0% | 0% | 40% |
+| Conservative | 40/60 | 16.0% | 16.0% | 8.0% | 0% | 60% |
+| Income | 30/70 | 12.0% | 12.0% | 6.0% | 0% | 70% |
 | 100% Bonds | 0/100 | 0% | 0% | 0% | 0% | 100% |
 
 **Rebalancing.** Monthly, quarterly (default: end of March, June, September, December), annual (end of December) or none. Between dates, weights drift with each holding's return.
 
-**Splicing.** Before a block's first own monthly return, the proxy's CAD monthly return is used as is (no rescaling). The same rule applies to daily returns inside stress windows. Every spliced month is listed in "Profile holdings and proxy splices" (Methodology sheet); a candidate whose analysis period overlaps a spliced stretch gets a flag naming the holding, proxy and end month. With all blocks spliced, every profile runs from 2003-05 (EEM's first month) to the last complete month.
+**Splicing.** Before a block's first own monthly return, the proxy's CAD monthly return is used as is (no rescaling). The same rule applies to daily returns inside stress windows. Every spliced month is listed in "Profile holdings and proxy splices" (Methodology sheet); a candidate whose analysis period overlaps a spliced stretch gets a flag naming the holding, proxy and end month. With all blocks spliced, every profile runs from EFA's first month (2001) to the last complete month; from 2003-05 (EEM's first month) when the mix includes EM.
 
 **Custom profiles.** Any tickers and weights (typed or from a CSV/Excel file with two columns, ticker and weight); weights are normalised to 1. A custom holding that matches a building-block ticker uses that block's proxy; any other is used on its own history only. Saved custom profiles go to `config/profiles_custom.yaml`.
 

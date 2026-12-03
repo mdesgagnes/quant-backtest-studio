@@ -339,14 +339,36 @@ def test_ruin_and_decumulation_hand_cases():
 # ----------------------------------------------------------------------
 # Objectives, scores and verdict rules
 # ----------------------------------------------------------------------
+def test_equity_sleeve_mix_can_be_changed():
+    cfg = CF.load_all()
+    assert cfg.profiles.equity_mix == pytest.approx({"us_equity": 0.4, "canadian_equity": 0.4,
+                                                     "intl_equity": 0.2})
+    mix = {"us_equity": 0.5, "canadian_equity": 0.25, "intl_equity": 0.15, "em_equity": 0.10}
+    c2 = cfg.with_equity_mix(mix)
+    assert c2.profiles.profiles["growth"].weights == pytest.approx(
+        {"VFV.TO": 0.35, "XIC.TO": 0.175, "XEF.TO": 0.105, "XEC.TO": 0.07, "XBB.TO": 0.30})
+    assert c2.profiles.profiles["bonds_100"].weights == {"XBB.TO": 1.0}
+    # the loaded configuration is not touched, and the default mix is a no-op
+    assert "XEC.TO" not in cfg.profiles.profiles["growth"].weights
+    assert cfg.with_equity_mix(dict(cfg.profiles.equity_mix)) is cfg
+    assert cfg.with_equity_mix(None) is cfg
+    cust = CF.custom_profile("Mine", {"XIC.TO": 1})
+    cfg.profiles.profiles[cust.key] = cust
+    assert cfg.with_equity_mix(mix).profiles.profiles[cust.key] is cust
+    with pytest.raises(CF.ConfigError):
+        cfg.with_equity_mix({"us_equity": 0.5, "canadian_equity": 0.4})      # adds to 90%
+    with pytest.raises(CF.ConfigError):
+        cfg.with_equity_mix({"us_equity": 0.5, "cad_bonds": 0.5})            # not an equity block
+
+
 def test_config_files_are_complete():
     cfg = CF.load_all()
     assert len([p for p in cfg.profiles.profiles.values() if not p.custom]) == 7
     for p in cfg.profiles.profiles.values():
         assert sum(p.weights.values()) == pytest.approx(1.0)
     bal = cfg.profiles.profiles["balanced"].weights
-    assert bal == pytest.approx({"XIC.TO": 0.18, "VFV.TO": 0.27, "XEF.TO": 0.12,
-                                 "XEC.TO": 0.03, "XBB.TO": 0.40})
+    # firm default equity sleeve: 40% US / 40% Canada / 20% EAFE, no EM
+    assert bal == pytest.approx({"VFV.TO": 0.24, "XIC.TO": 0.24, "XEF.TO": 0.12, "XBB.TO": 0.40})
     assert cfg.profiles.profiles["bonds_100"].weights == {"XBB.TO": 1.0}
     expected = {"lower_volatility", "reduce_drawdown", "reduce_risk_of_ruin", "tail_protection",
                 "upside_participation", "diversify_return_sources", "improve_risk_adjusted_return",
@@ -540,7 +562,7 @@ def test_replace_mode_and_short_history(world):
     rv = E.run(E.Request("growth", "reduce_drawdown", ["USMV"], mode="replace",
                          replace_holding="VFV.TO"), cfg, b, reg)
     r = rv.results["USMV"]
-    assert r.weights_new["USMV"] == pytest.approx(0.70 * 0.45) and "VFV.TO" not in r.weights_new
+    assert r.weights_new["USMV"] == pytest.approx(0.70 * 0.40) and "VFV.TO" not in r.weights_new
     assert r.weight_grid.empty                          # no add-weight grid in Replace mode
     with pytest.raises(CF.ConfigError):
         E.run(E.Request("growth", "reduce_drawdown", ["USMV"], mode="replace",
@@ -824,7 +846,7 @@ def test_fund_from_groups_and_errors(world):
     assert w["VFV.TO"] == pytest.approx(cfg.profiles.profiles["balanced"].weights["VFV.TO"])
     assert "taken from bonds (XBB.TO)" in RP.headline(rv, "NEGC")
     rv = E.run(E.Request("balanced", None, ["NEGC"], fund_from=["equities"]), cfg, b, reg)
-    assert set(rv.funded_from) == {"XIC.TO", "VFV.TO", "XEF.TO", "XEC.TO"}
+    assert set(rv.funded_from) == {"XIC.TO", "VFV.TO", "XEF.TO"}
     assert rv.results["NEGC"].weights_new["XBB.TO"] == pytest.approx(0.40)
     assert rv.results["NEGC"].weight_grid["Add weight"].max() <= 0.60   # grid capped at what equities hold
     with pytest.raises(CF.ConfigError):                                  # no bonds in 100% equities
@@ -880,7 +902,7 @@ def test_split_funding_in_the_engine(world):
                              fund_from={"bonds": 50, "equities": 50}), cfg, b, reg)
         w = rv.results["NEGC"].weights_new
         assert w["XBB.TO"] == pytest.approx(prof.bonds - 0.03)
-        assert sum(w[t] for t in ("XIC.TO", "VFV.TO", "XEF.TO", "XEC.TO")) == pytest.approx(prof.equity - 0.03)
+        assert sum(w.get(t, 0) for t in ("XIC.TO", "VFV.TO", "XEF.TO", "XEC.TO")) == pytest.approx(prof.equity - 0.03)
         assert "3.0% from bonds (XBB.TO) and 3.0% from equities" in RP.change_label(rv)
         # the add-weight grid stops where one side runs out
         cap = E.funding_capacity(prof, rv.funding)

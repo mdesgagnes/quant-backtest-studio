@@ -45,6 +45,70 @@ def _config() -> CF.AllConfig:
     return CF.load_all()
 
 
+# The equity sleeve mix chosen in the sidebar (block key -> share). Kept in
+# its own session key so it survives switching the portfolio kind away from
+# "Investor profile" and back.
+EQ_MIX_KEY = "sr_eq_mix"
+
+
+def _eq_mix_from_state(cfg: CF.AllConfig) -> Optional[Dict[str, float]]:
+    """The mix in the sidebar widgets (or the last one saved), as shares
+    summing to 1; None when it is the configured default or adds to 0."""
+    saved = st.session_state.get(EQ_MIX_KEY) or {}
+    raw = {k: float(st.session_state.get(f"sr_eqmix_{k}",
+                                         saved.get(k, cfg.profiles.equity_mix.get(k, 0.0)) * 100))
+           for k in cfg.profiles.equity_blocks()}
+    tot = sum(raw.values())
+    if tot <= 0:
+        return None
+    mix = {k: v / tot for k, v in raw.items() if v > 0}
+    same = (set(mix) == set(cfg.profiles.equity_mix)
+            and all(abs(mix[k] - cfg.profiles.equity_mix[k]) < 1e-9 for k in mix))
+    return None if same else mix
+
+
+def _mix_key(mix: Optional[Dict[str, float]]) -> Optional[tuple]:
+    return tuple(sorted((k, round(v, 10)) for k, v in mix.items())) if mix else None
+
+
+def _active_config(mix_key: Optional[tuple] = None) -> CF.AllConfig:
+    """The configuration with the sidebar's equity sleeve mix applied to the
+    preset profiles."""
+    return _config().with_equity_mix(dict(mix_key) if mix_key else None)
+
+
+def _reset_eq_mix() -> None:
+    st.session_state.pop(EQ_MIX_KEY, None)
+    for k in _config().profiles.equity_blocks():
+        st.session_state.pop(f"sr_eqmix_{k}", None)
+
+
+def _eq_mix_editor(sb, cfg: CF.AllConfig) -> None:
+    """Sidebar: the equity sleeve shares every preset profile uses."""
+    base = _config().profiles
+    saved = st.session_state.get(EQ_MIX_KEY) or {}
+    changed = bool(_eq_mix_from_state(_config()))
+    with sb.expander("Equity sleeve mix" + (" (changed)" if changed else ""), expanded=changed):
+        st.caption("How each profile's equity share is split. Firm default: "
+                   + base.describe_equity_mix() + ". Applies to every preset profile "
+                   "(and the profile sweep) for this review only.")
+        vals = {}
+        for k, blk in base.equity_blocks().items():
+            vals[k] = st.number_input(f"{blk.label} ({blk.ticker}), %", 0.0, 100.0,
+                                      float(saved.get(k, base.equity_mix.get(k, 0.0))) * 100,
+                                      5.0, key=f"sr_eqmix_{k}")
+        tot = sum(vals.values())
+        if tot <= 0:
+            st.warning("The equity mix adds to 0%: the firm default is used.")
+        elif abs(tot - 100) > 1e-6:
+            st.warning(f"The equity mix adds to {tot:.1f}%, not 100%: each share is scaled "
+                       f"by 100 / {tot:.1f}.")
+        if tot > 0:
+            st.session_state[EQ_MIX_KEY] = {k: v / tot for k, v in vals.items()}
+        st.button("Reset to firm default", key="sr_eqmix_reset", on_click=_reset_eq_mix,
+                  disabled=not changed)
+
+
 @st.cache_resource(show_spinner="Loading T-bill, CPI and factor data…", ttl=6 * 3600)
 def _macro():
     return load_macro(_config())
@@ -52,11 +116,12 @@ def _macro():
 
 @st.cache_resource(show_spinner="Loading prices (cached on disk after the first run)…", ttl=6 * 3600,
                    max_entries=8)
-def _bundle(tickers: tuple):
+def _bundle(tickers: tuple, mix_key: Optional[tuple] = None):
     """Prices for exactly the tickers a run needs (the securities, the
     portfolio's holdings, and the benchmark, factor, regime and FX series),
-    not the whole universe."""
-    cfg = _config()
+    not the whole universe. `mix_key`: the equity sleeve mix, which the
+    equity / bond regimes (built from the 100% profiles) depend on."""
+    cfg = _active_config(mix_key)
     b = load_bundle(cfg, list(tickers), macro_data=_macro())
     return b, E.regime_labels(cfg, b)
 
@@ -335,6 +400,7 @@ def _sidebar(cfg: CF.AllConfig):
     else:
         keys = sb.multiselect("Profile(s)", presets, default=["balanced"] if "balanced" in presets else [],
                               format_func=lambda k: cfg.profiles.profiles[k].describe(), key="sr_profiles")
+        _eq_mix_editor(sb, cfg)
         bases = [cfg.profiles.profiles[k] for k in keys]
 
     # 3. How much ---------------------------------------------------------
@@ -419,7 +485,7 @@ def _sidebar(cfg: CF.AllConfig):
                 objective=None if ok == NO_OBJECTIVE else ok, candidates=cands, uploads=uploads,
                 currency=currency, benchmark=bench, mode="add" if mode == "Add" else "replace",
                 weight=weight, holding=holding, fund_from=fund_from, alignment=align,
-                sweep=sweep_on, run=run)
+                sweep=sweep_on, eq_mix=_mix_key(_eq_mix_from_state(_config())), run=run)
 
 
 # ----------------------------------------------------------------------
@@ -492,9 +558,9 @@ def _run(inp, cfg):
     if inp["benchmark"] and inp["benchmark"] != "sleeve":
         extra.append(inp["benchmark"])
     st.session_state["sr_ctx"] = {"tickers": tuple(sorted(set(tickers + extra))), "uploads": uploads,
-                                  "currency": inp["currency"]}
+                                  "currency": inp["currency"], "eq_mix": inp["eq_mix"]}
     try:
-        b, reg = _bundle(tuple(sorted(set(tickers + extra))))
+        b, reg = _bundle(tuple(sorted(set(tickers + extra))), inp["eq_mix"])
         b = with_streams(b, uploads, inp["currency"])
         bases = [p if p.custom else p.key for p in inp["bases"]]
         req = E.Request(bases[0], inp["objective"], inp["candidates"], inp["benchmark"], inp["mode"],
@@ -622,6 +688,9 @@ def _request_strip(rvs: List[E.Review]) -> None:
               else bench),
              ("Period", rv0.period),
              ("Rebalancing", rv0.request.rebalance or rv0.profile.rebalance)]
+    if not rv0.profile.custom and rv0.profile.equity:
+        items.append(("Equity mix", _active_config(
+            (st.session_state.get("sr_ctx") or {}).get("eq_mix")).profiles.describe_equity_mix()))
     st.markdown('<div class="runbar"><span class="lead">Your request</span>'
                 + "".join(f'<span class="item">{k} <b>{v}</b></span>' for k, v in items)
                 + "</div>", unsafe_allow_html=True)
@@ -638,7 +707,7 @@ def _ctx_bundle():
     ctx = st.session_state.get("sr_ctx")
     if not ctx:
         return None, None
-    b, reg = _bundle(ctx["tickers"])
+    b, reg = _bundle(ctx["tickers"], ctx.get("eq_mix"))
     return with_streams(b, ctx["uploads"], ctx["currency"]), reg
 
 
@@ -804,7 +873,10 @@ def _one_pager(rvs: List[E.Review], cfg) -> None:
 
 
 def render() -> None:
-    cfg = _config()
+    # Widgets hold their new values before the script reruns, so the mix can
+    # be applied before the sidebar is drawn: the profile list and the run
+    # see the same profiles.
+    cfg = _active_config(_mix_key(_eq_mix_from_state(_config())))
     st.markdown('<div class="masthead"><div><h1>Security review</h1>'
                 '<div class="sub">What does adding this security do to the portfolio?</div>'
                 '</div></div>', unsafe_allow_html=True)
@@ -823,6 +895,8 @@ def render() -> None:
                     'disk cache.</div>', unsafe_allow_html=True)
         return
     rvs, sw = res
+    # The results (and what is built from them) use the mix they were run with.
+    cfg = _active_config((st.session_state.get("sr_ctx") or {}).get("eq_mix"))
     if st.session_state.get("sr_sig") != sig:
         st.markdown('<div class="flag">The sidebar has changed since these results were computed: '
                     'they still show the request below. Press <b>Run</b> to update them.</div>',

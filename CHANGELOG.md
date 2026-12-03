@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased: `claude/investor-equity-allocations-7i7r5e` (2026-12-03)
+
+### Changed
+- **Default equity sleeve of the investor profiles is now 40% US / 40% Canada / 20% EAFE, no emerging markets** (was 45% US / 30% Canada / 20% EAFE / 5% EM). Balanced, for example, is VFV.TO 24%, XIC.TO 24%, XEF.TO 12%, XBB.TO 40%. The Backtest's "Load an investor profile" follows.
+
+### Added
+- **Equity sleeve mix in the Security review.** Under Investor profile, an "Equity sleeve mix" expander sets the split of the equity portion across the equity building blocks (US, Canada, EAFE, EM). It applies to every preset profile and the profile sweep for that review; custom profiles are untouched. A mix that does not add to 100% is scaled, with a warning; "Reset to firm default" restores `config/profiles.yaml`. The mix is shown in the request strip and the export's Request table. `ProfilesConfig.with_equity_mix` / `AllConfig.with_equity_mix`; 1 test.
+
 ## Unreleased: `feature/vqc-bundle` (2026-11-21)
 
 ### Added

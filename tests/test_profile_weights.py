@@ -17,7 +17,7 @@ def test_every_preset_profile_is_offered():
 def test_spec_round_trips_through_both_backtest_readers():
     p = PW.profiles()["Balanced (60% equity / 40% bonds)"]
     spec = PW.weights_spec(p)
-    assert spec == "XIC.TO:0.18, VFV.TO:0.27, XEF.TO:0.12, XEC.TO:0.03, XBB.TO:0.4"
+    assert spec == "VFV.TO:0.24, XIC.TO:0.24, XEF.TO:0.12, XBB.TO:0.4"
     # the Fixed Weights model reads fractions as they are (no rescaling)
     px = pd.DataFrame(1.0, index=pd.bdate_range("2024-01-01", periods=3), columns=list(p.weights))
     w = _fixed_weights(px, {"weights": spec}).iloc[-1]
@@ -26,7 +26,7 @@ def test_spec_round_trips_through_both_backtest_readers():
     b = ALLOC.parse_fixed(spec, list(p.weights))
     tot = sum(b.values())
     assert {k: v / tot for k, v in b.items()} == pytest.approx(p.weights)
-    assert PW.weights_words(p).startswith("XIC.TO 18%, VFV.TO 27%")
+    assert PW.weights_words(p).startswith("VFV.TO 24%, XIC.TO 24%")
 
 
 def test_merge_tickers_keeps_existing_symbols():

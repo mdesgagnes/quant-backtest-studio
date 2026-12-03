@@ -45,11 +45,15 @@ building_blocks:
     asset_class: bond
     proxy: null               # XBB.TO history starts in 2000; no proxy needed
 
+# Firm default equity sleeve allocation: 40% US / 40% Canada / 20% EAFE, no
+# emerging markets. Any equity building block may be listed; blocks left out
+# get 0%. The Security review sidebar ("Equity sleeve mix", under Investor
+# profile) can apply a different mix to every preset profile for one review.
 equity_mix:
-  canadian_equity: 0.30
-  us_equity: 0.45
+  us_equity: 0.40
+  canadian_equity: 0.40
   intl_equity: 0.20
-  em_equity: 0.05
+  # em_equity: 0.00          # emerging markets: available, off by default
 
 bond_mix:
   cad_bonds: 1.00

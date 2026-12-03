@@ -81,6 +81,8 @@ def verdict_sections(rv: Review, cfg: AllConfig) -> List[Section]:
     info = {"Profile": rv.profile.describe(), "Objective": rv.objective_label,
             "What it asks": rv.objective_description, "Mode": mode,
             "Rebalancing": req.rebalance or rv.profile.rebalance,
+            **({"Equity mix": cfg.profiles.describe_equity_mix()}
+               if not rv.profile.custom and rv.profile.equity else {}),
             "Analysis period": rv.period,
             "Candidates analysed": ", ".join(rv.results) or "none",
             "Skipped": "; ".join(f"{k}: {v}" for k, v in rv.skipped.items()) or "none"}

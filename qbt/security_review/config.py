@@ -10,7 +10,7 @@ touches the network. Each loader validates what it reads and raises
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -82,6 +82,30 @@ class ProfilesConfig:
     def block_for(self, ticker: str) -> Optional[Block]:
         return next((b for b in self.blocks.values() if b.ticker == ticker), None)
 
+    def equity_blocks(self) -> Dict[str, Block]:
+        return {k: b for k, b in self.blocks.items() if b.asset_class == "equity"}
+
+    def describe_equity_mix(self, mix: Optional[Dict[str, float]] = None) -> str:
+        """'US equity (S&P 500, CAD) 40% · Canadian equity 40% · ...'"""
+        mix = self.equity_mix if mix is None else mix
+        return " · ".join(f"{self.blocks[k].label} {w:.0%}" for k, w in mix.items() if w > 0)
+
+    def with_equity_mix(self, mix: Dict[str, float]) -> "ProfilesConfig":
+        """A copy in which every preset profile spreads its equity share by
+        `mix` (block key -> share, summing to 1) instead of the configured
+        equity_mix. Custom profiles hold tickers, not shares, and are kept
+        as they are."""
+        mix = {k: float(w) for k, w in mix.items() if float(w) > 0}
+        unknown = [k for k in mix if k not in self.equity_blocks()]
+        if unknown:
+            raise ConfigError(f"Equity mix names blocks that are not equity blocks: {unknown}")
+        _check_sum(mix, "The equity mix")
+        profiles = {k: (p if p.custom or p.equity is None else
+                        replace(p, weights=profile_weights(p.equity, p.bonds, self.blocks,
+                                                           mix, self.bond_mix)))
+                    for k, p in self.profiles.items()}
+        return replace(self, equity_mix=mix, profiles=profiles)
+
 
 def _check_sum(d: Dict[str, float], what: str) -> None:
     s = sum(float(v) for v in d.values())
@@ -109,6 +133,7 @@ def load_profiles(folder: Optional[str] = None) -> ProfilesConfig:
                                                    if v.get("proxy") else None))
               for k, v in (d.get("building_blocks") or {}).items()}
     eq, bd = d.get("equity_mix") or {}, d.get("bond_mix") or {}
+    eq = {k: float(w) for k, w in eq.items() if float(w or 0) > 0}
     for mix, name in ((eq, "equity_mix"), (bd, "bond_mix")):
         unknown = [k for k in mix if k not in blocks]
         if unknown:
@@ -344,6 +369,13 @@ class AllConfig:
     objectives: ObjectivesConfig
     scenarios: Dict[str, Any]
     factors: Dict[str, Any]
+
+    def with_equity_mix(self, mix: Optional[Dict[str, float]]) -> "AllConfig":
+        """The same configuration with the preset profiles rebuilt on another
+        equity sleeve mix (None or the configured mix: unchanged)."""
+        if not mix or {k: v for k, v in mix.items() if v > 0} == self.profiles.equity_mix:
+            return self
+        return replace(self, profiles=self.profiles.with_equity_mix(mix))
 
 
 def load_all(folder: Optional[str] = None) -> AllConfig:
