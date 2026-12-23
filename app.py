@@ -37,6 +37,7 @@ from qbt import charts as C
 from qbt import robustness as R
 from qbt import stress as STRESS
 from qbt import attribution as ATTR
+from qbt import lookthrough as LT
 from qbt import cipm as CIPM
 from qbt import analysis_sheet as ANALYSIS
 from qbt import regimes as RG
@@ -194,7 +195,7 @@ section[data-testid="stSidebar"] .eyebrow, .side-label{
   text-transform:none; letter-spacing:0; }
 .dial .v{
   font-family:var(--sans); font-size:clamp(1.1rem, 1.7vw, 1.75rem); font-weight:700;
-  color:var(--ink); line-height:1.1; letter-spacing:-.02em; white-space:nowrap; }
+  color:var(--ink); line-height:1.1; letter-spacing:-.02em; white-space:normal; }
 .dial .d{
   font-family:var(--sans); font-size:.75rem; color:var(--muted);
   margin-top:.45rem; }
@@ -850,7 +851,7 @@ def parse_vqc_bundle(content: bytes, name: str) -> Dict[str, Any]:
     """
     out: Dict[str, Optional[pd.DataFrame]] = {
         "close": None, "open": None, "dividends": None, "weights": None,
-        "sectors": None}
+        "sectors": None, "lookthrough": None}
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
         names = {n.lower(): n for n in zf.namelist()}
         if "sectors.csv" in names:
@@ -858,6 +859,12 @@ def parse_vqc_bundle(content: bytes, name: str) -> Dict[str, Any]:
                 out["sectors"] = parse_sectors(zf.read(names["sectors.csv"]))
             except Exception:
                 out["sectors"] = None       # optional: never block a run on it
+        if {"lookthrough_holdings.csv", "lookthrough_returns.csv"} <= set(names):
+            try:
+                out["lookthrough"] = LT.parse(zf.read(names["lookthrough_holdings.csv"]),
+                                              zf.read(names["lookthrough_returns.csv"]))
+            except Exception as exc:        # optional too, but say why it is missing
+                out["lookthrough_error"] = str(exc)
         for key, wanted in (("close", "close.csv"), ("open", "open.csv"),
                             ("dividends", "dividends.csv"), ("weights", "weights.csv")):
             if wanted not in names:
@@ -2711,6 +2718,7 @@ vqc_open_raw: Optional[pd.DataFrame] = None
 vqc_div_raw: Optional[pd.DataFrame] = None
 vqc_bundle_weights: Optional[pd.DataFrame] = None
 vqc_sectors: Dict[str, str] = {}
+vqc_look: Optional["LT.LookThrough"] = None
 bundle_locked = False
 yahoo_bench_ticker: str = ""
 upload_error = None
@@ -2785,6 +2793,9 @@ elif source == "VQC export":
                 vqc_div_raw = parts["dividends"]
                 vqc_bundle_weights = parts["weights"]
                 vqc_sectors = dict(parts["sectors"] or {})
+                vqc_look = parts["lookthrough"]
+                if parts.get("lookthrough_error"):
+                    st.sidebar.warning(f"Fund look-through ignored: {parts['lookthrough_error']}")
                 bundle_locked = True
                 st.sidebar.markdown(
                     '<div class="note">From the bundle: '
@@ -2792,6 +2803,7 @@ elif source == "VQC export":
                     + (', open prices' if parts["open"] is not None else '')
                     + (', dividends' if parts["dividends"] is not None else '')
                     + (', sectors' if vqc_sectors else '')
+                    + (f', look-through of {", ".join(vqc_look.funds)}' if vqc_look else '')
                     + ', weights. Everything below is driven by the bundle '
                       '-- only Slippage and Initial capital stay '
                       'adjustable.</div>', unsafe_allow_html=True)
@@ -4400,6 +4412,9 @@ if run_clicked and not blocking:
             # GICS sector per instrument, from a VQC export, for the
             # Attribution tab and the Excel report.
             "sectors": (dict(vqc_sectors) if source == "VQC export" else {}),
+            # Month-end holdings of a fund in the book, from the same bundle:
+            # Attribution can then split the fund by constituent.
+            "lookthrough": (vqc_look if source == "VQC export" else None),
             "market": market,
             "bench_mode": bench_mode,
             "bench_frictions": (list(bench_fric) if bench is not None
@@ -5281,10 +5296,33 @@ with tabs[4]:
              "management fee are shown as their own lines. Days are linked "
              "in currency, so the contributions add up to the portfolio's "
              "return exactly, for the whole backtest and for every period.")
-        _assets = list(res.weights.columns)
+        # `_ares` is what the tables below read: the run itself, or the same
+        # run with a fund's line split into its constituents. Its total, and
+        # every period's, are identical.
+        _ares, _look = res, run.get("lookthrough")
+        _lfunds = [f for f in (_look.funds if _look else []) if f in res.weights.columns
+                   and (res.weights[f].abs() > 1e-9).any()]
+        _through = False
+        if _lfunds:
+            _fn = ", ".join(_lfunds)
+            _through = st.radio(
+                f"{_fn} shown as", ["One line", "Look-through"], horizontal=True, key="attr_look",
+                help="Look-through splits the fund's contribution over its month-end holdings and adds "
+                     "each stock's part to what the portfolio holds of it directly. The backtest does "
+                     "not change.") == "Look-through"
+            if _through:
+                try:
+                    _ares = LT.look_through(res, _look, _lfunds)
+                except Exception as _exc:
+                    st.warning(f"Look-through not available: {_exc}")
+                    _through = False
+        _assets = list(_ares.weights.columns)
         a1, a2 = st.columns([1.2, 1])
         _sectors = {a: v for a, v in (run.get("sectors") or {}).items()
                     if a in _assets}
+        if _through:
+            _sectors = {**{a: v for a, v in _look.sectors().items() if a in _assets}, **_sectors,
+                        **{LT.rest_label(f): LT.rest_label(f) for f in _lfunds}}
         _views = ["Security", "Asset class"] + (["Sector"] if _sectors else [])
         _view = a1.radio("Group by", _views, horizontal=True, key="attr_view")
         _period = a2.selectbox("Period table by", ["Year", "Quarter", "Month"],
@@ -5318,13 +5356,13 @@ with tabs[4]:
         elif len(_assets) > 12:
             # Thirty lines on one chart is unreadable: the ten largest
             # contributors by size keep their own line, the rest are pooled.
-            _tot = ATTR.cumulative(res).iloc[-1][_assets].abs()
+            _tot = ATTR.cumulative(_ares).iloc[-1][_assets].abs()
             _top = set(_tot.sort_values(ascending=False).index[:10])
             _groups = {a: (a if a in _top else "Other holdings") for a in _assets}
             note(f"The ten largest contributors are shown individually; the "
                  f"other {len(_assets) - 10} are pooled as “Other holdings”.")
 
-        _summ = ATTR.summary(res, _groups, ppy)
+        _summ = ATTR.summary(_ares, _groups, ppy)
         _total = ATTR.total_return(res)
         _check = float(_summ["Contribution"].sum())
         k1, k2, k3 = st.columns(3)
@@ -5332,7 +5370,7 @@ with tabs[4]:
             dial("Total return", f"{_total * 100:+.2f}%",
                  f"contributions add up to {_check * 100:+.2f}%",
                  "pos" if _total > 0 else "neg")
-        _inst = _summ[~_summ["Name"].isin(ATTR.NON_ASSET_LINES)]
+        _inst = _summ[~_summ["Name"].isin(ATTR.NON_ASSET_LINES + [LT.rest_label(f) for f in _lfunds])]
         if len(_inst) >= 2:
             _best = _inst.loc[_inst["Contribution"].idxmax()]
             _worst = _inst.loc[_inst["Contribution"].idxmin()]
@@ -5348,7 +5386,7 @@ with tabs[4]:
                      f"{_worst['Contribution'] * 100:+.2f}%", "neg" if _neg else "")
 
         eyebrow("Cumulative contribution")
-        _cum = ATTR.cumulative(res, _groups)
+        _cum = ATTR.cumulative(_ares, _groups)
         _cum = _cum.loc[:, (_cum.abs() > 1e-12).any()]
         _cum_plot = _cum.copy()
         _cum_plot["Portfolio"] = _cum.sum(axis=1)
@@ -5397,7 +5435,7 @@ with tabs[4]:
              "backtest, including days at zero.")
 
         eyebrow(f"Contribution by {_period.lower()}")
-        _bp = ATTR.by_period(res, _period, _groups)
+        _bp = ATTR.by_period(_ares, _period, _groups)
         _bp = _bp.loc[:, [(c == "Total") or bool((_bp[c].abs() > 1e-12).any())
                           for c in _bp.columns]]
         if _view == "Security":
@@ -5415,7 +5453,7 @@ with tabs[4]:
              f"measured from the portfolio's value at the start of the "
              f"{_period.lower()}. The first and last periods may be partial.")
 
-        _dl = ATTR.group_columns(res.contributions, _groups)
+        _dl = ATTR.group_columns(_ares.contributions, _groups)
         _dl["Portfolio return"] = res.returns
         d1, d2 = st.columns(2)
         d1.download_button("Daily contributions (CSV)", _dl.to_csv().encode("utf-8"),
@@ -5424,6 +5462,58 @@ with tabs[4]:
                            _bpd.to_csv(index=False).encode("utf-8"),
                            f"contribution_by_{_period.lower()}.csv", "text/csv",
                            key="attr_dl2")
+
+        # ---- Inside the fund ----------------------------------------------
+        if _through:
+            for _f in _lfunds:
+                eyebrow(f"Inside {_f}")
+                _fc = LT.decompose(res, _look, _f)
+                _fp = _fc.mul(ATTR._pnl(res)[_f].div(res.contributions[_f].where(
+                    res.contributions[_f] != 0)).fillna(0.0), axis=0)
+                _rest = LT.rest_label(_f)
+                _fs = _look.sectors()
+                _bysec = _fp.T.groupby({c: _fs.get(c, _rest) for c in _fp.columns}).sum().T
+                _tot_f = float(ATTR._pnl(res)[_f].sum())
+                _stk = _fp.drop(columns=_rest).sum()
+                h1, h2, h3 = st.columns(3)
+                with h1:
+                    dial(f"{_f} contribution", f"{_tot_f * 100:+.2f}%",
+                         f"{(_tot_f - float(_fp[_rest].sum())) * 100:+.2f}% from its stocks",
+                         "pos" if _tot_f > 0 else "neg")
+                if len(_stk):
+                    with h2:
+                        dial("Largest contributor inside", str(_stk.idxmax()),
+                             f"{_stk.max() * 100:+.2f}%", "pos" if _stk.max() > 0 else "neg")
+                with h3:
+                    dial("Not explained by holdings", f"{float(_fp[_rest].sum()) * 100:+.2f}%",
+                         "fees, cash and timing", "")
+                _so = _bysec.sum().sort_values(ascending=False)
+                st.plotly_chart(C.bar_series(_so.index.tolist(), (_so * 100).tolist(),
+                                             f"{_f} contribution by sector", "%"),
+                                use_container_width=True, config={"displaylogo": False})
+                _fr = (universe[_f].add(run["dividends"][_f].reindex(universe.index).fillna(0.0))
+                       if run.get("dividends") is not None and _f in run["dividends"] else
+                       universe[_f]) / universe[_f].shift(1) - 1.0
+                _ck = LT.fund_check(_look, _f, _fr.reindex(res.equity.index))
+                note(f"Check on the holdings: over {_ck['months']} months, the constituents' returns "
+                     f"track {_f}'s own with a correlation of {_ck['correlation']:.4f}, an average gap of "
+                     f"{_ck['gap_pa'] * 100:+.2f}% a year and a tracking error of "
+                     f"{_ck['te_pa'] * 100:.2f}% a year (worst month {_ck['worst'] * 100:.2f}%).")
+            eyebrow("Held directly and through the fund")
+            _st = LT.split_table(res, _ares, _look, _lfunds)
+            _st = _st.loc[_st["Total"].abs().sort_values(ascending=False).index]
+            _std = _st.copy()
+            _std["Average weight"] = _std["Average weight"].map(lambda v: f"{v * 100:.2f}%")
+            for c_ in ["Direct", "Through the fund", "Total"]:
+                _std[c_] = _std[c_].map(lambda v: f"{v * 100:+.2f}%")
+            st.dataframe(signed(_std, ["Direct", "Through the fund", "Total"]),
+                         use_container_width=True, hide_index=True)
+            st.download_button("Look-through by name (CSV)", _st.to_csv(index=False).encode("utf-8"),
+                               "lookthrough_by_name.csv", "text/csv", key="attr_dl3")
+            note("Contributions in percent of starting capital. The fund's weights are its month-end "
+                 "holdings, drifted daily until the next month-end. What they do not explain (the "
+                 "fund's fee, its cash, trades between month-ends, and days the portfolio traded the "
+                 "fund) stays on its own line.")
 
         # ---- Benchmark-relative (Brinson-Fachler) attribution -------------
         eyebrow("Benchmark-relative attribution (Brinson-Fachler)")
@@ -5435,7 +5525,8 @@ with tabs[4]:
              "every category; a category you hold must have a proxy that "
              "matches how the decision is made, never an implicit 0%. By "
              "default the proxy is the equal-weight average of the class.")
-        _cls_all = (dict(_groups) if (_view == "Asset class" and _groups) else
+        _assets = list(res.weights.columns)      # the fund as one line again: it is what was allocated
+        _cls_all = (dict(_groups) if (_view == "Asset class" and _groups and not _through) else
                     {a: ((run.get("classes") or {}).get(a) or "Unclassified")
                      for a in _assets})
         _w_cls = res.weights.T.groupby({a: _cls_all.get(a, "Unclassified")
@@ -6650,6 +6741,24 @@ with tabs[9]:
                           ATTR.summary(res, _sec, ppy), False),
                          ("Attribution", "Sector Contribution by Year",
                           ATTR.by_period(res, "Year", _sec), True)]
+            _lk = run.get("lookthrough")
+            _lf = [f for f in (_lk.funds if _lk else []) if f in res.weights.columns
+                   and (res.weights[f].abs() > 1e-9).any()]
+            if _lf:
+                try:
+                    _lv = LT.look_through(res, _lk, _lf)
+                    _ls = {a: _sec.get(a) or _lk.sectors().get(a) or
+                           (a if a in {LT.rest_label(f) for f in _lf} else "Unclassified")
+                           for a in _lv.weights.columns}
+                    secs += [("Attribution", "Look-Through by Sector",
+                              ATTR.summary(_lv, _ls, ppy), False),
+                             ("Attribution", "Look-Through Sector by Year",
+                              ATTR.by_period(_lv, "Year", _ls), True),
+                             ("Attribution", "Look-Through by Name",
+                              LT.split_table(res, _lv, _lk, _lf).sort_values(
+                                  "Total", ascending=False), False)]
+                except Exception as _exc:
+                    miss.append(("Attribution", "Look-Through", str(_exc)))
         else:
             miss.append(("Attribution", "Contribution",
                          "This result predates contribution tracking; run again."))
