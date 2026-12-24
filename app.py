@@ -5500,7 +5500,7 @@ with tabs[4]:
                      f"{_ck['gap_pa'] * 100:+.2f}% a year and a tracking error of "
                      f"{_ck['te_pa'] * 100:.2f}% a year (worst month {_ck['worst'] * 100:.2f}%).")
             eyebrow("Held directly and through the fund")
-            _st = LT.split_table(res, _ares, _look, _lfunds)
+            _st = LT.split_table(res, _ares, _look, _lfunds, _sectors)
             _st = _st.loc[_st["Total"].abs().sort_values(ascending=False).index]
             _std = _st.copy()
             _std["Average weight"] = _std["Average weight"].map(lambda v: f"{v * 100:.2f}%")
@@ -6755,7 +6755,7 @@ with tabs[9]:
                              ("Attribution", "Look-Through Sector by Year",
                               ATTR.by_period(_lv, "Year", _ls), True),
                              ("Attribution", "Look-Through by Name",
-                              LT.split_table(res, _lv, _lk, _lf).sort_values(
+                              LT.split_table(res, _lv, _lk, _lf, _sec).sort_values(
                                   "Total", ascending=False), False)]
                 except Exception as _exc:
                     miss.append(("Attribution", "Look-Through", str(_exc)))

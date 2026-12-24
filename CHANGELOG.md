@@ -7,6 +7,7 @@
 
 ### Fixed
 - Long names no longer run out of the tiles at the top of the Attribution tab.
+- "Held directly and through the fund" left the sector blank for stocks the fund does not hold.
 
 ## Unreleased: `claude/investor-equity-allocations-7i7r5e` (2026-12-03)
 

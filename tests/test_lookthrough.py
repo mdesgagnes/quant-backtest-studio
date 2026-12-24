@@ -68,6 +68,14 @@ def test_direct_and_through_the_fund_are_separate_and_sum():
     assert t.loc["B", "Sector"] == "Energy"
 
 
+def test_a_stock_the_fund_does_not_hold_keeps_the_portfolio_sector():
+    px, look = _world()
+    res = _run(px, {"C": 0.5, "F": 0.5})
+    view = LT.look_through(res, look, ["F"])
+    t = LT.split_table(res, view, look, ["F"], {"C": "Utilities"}).set_index("Name")["Sector"]
+    assert (t["A"], t["C"]) == ("Tech", "Utilities")
+
+
 def test_a_month_end_file_is_used_only_from_the_next_session():
     px, look = _world()
     look.holdings.loc[look.holdings["Date"] == "2020-03-31", "Weight"] = [1.0, 0.0]

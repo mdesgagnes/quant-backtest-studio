@@ -144,14 +144,15 @@ def fund_check(look: LookThrough, fund: str, fund_returns: pd.Series) -> Dict[st
 
 
 def split_table(res: BacktestResult, view: BacktestResult, look: LookThrough,
-                funds: List[str]) -> pd.DataFrame:
+                funds: List[str], sectors: Dict[str, str] | None = None) -> pd.DataFrame:
     """Per name in the looked-through view: contribution held directly, through the
-    funds, and in total, as shares of starting capital."""
+    funds, and in total, as shares of starting capital. `sectors` are the portfolio's own;
+    they cover the names the funds do not hold, and win over the funds' where both exist."""
     from . import attribution as ATTR
     pv, pr = ATTR._pnl(view).sum(), ATTR._pnl(res).sum()
     skip = set(ATTR.NON_ASSET_LINES)
     names = [c for c in view.contributions.columns if c not in skip]
-    sec = look.sectors()
+    sec = {**look.sectors(), **(sectors or {})}
     rests = {rest_label(f) for f in funds}
     t = pd.DataFrame({"Name": names, "Sector": ["" if n in rests else sec.get(n, "") for n in names],
                       "Average weight": [float(view.weights[n].mean()) for n in names],
