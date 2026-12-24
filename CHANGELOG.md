@@ -5,6 +5,9 @@
 ### Added
 - **Look-through attribution of a fund held in a VQC bundle.** When the bundle carries `lookthrough_holdings.csv` and `lookthrough_returns.csv` (VQC writes them for a book that holds XIU.TO), the Attribution tab can show the fund as one line or split over its month-end holdings, added to what is held directly. A section inside the fund gives its contribution by sector, what its holdings do not explain (fees, cash, timing) on a line of its own, and how closely the holdings track the fund. The fund still trades as one instrument: equity, trades and period totals are identical. Three sheets in the Excel report. New module `qbt/lookthrough.py`; 5 tests.
 
+### Changed
+- Look-through of large funds is about 80 times faster (a composite index fund took close to a minute); same results.
+
 ### Fixed
 - Long names no longer run out of the tiles at the top of the Attribution tab.
 - "Held directly and through the fund" left the sector blank for stocks the fund does not hold.

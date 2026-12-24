@@ -72,16 +72,19 @@ def fund_weights(look: LookThrough, fund: str, index: pd.DatetimeIndex) -> pd.Da
     wide = h.pivot(index="Date", columns="Symbol", values="Weight").fillna(0.0).sort_index()
     # every session from the first month-end on, so the drift is right on any calendar
     days = look.returns.index.union(index)
-    ret = look.returns.reindex(index=days, columns=wide.columns).fillna(0.0)
-    out = pd.DataFrame(0.0, index=days, columns=wide.columns)
-    edges = list(wide.index) + [pd.Timestamp.max]
-    for t0, t1 in zip(edges[:-1], edges[1:]):
-        block = days[(days > t0) & (days <= t1)]
-        if not len(block):
+    # plain arrays, and only the names held that month: a composite fund has hundreds
+    ret = look.returns.reindex(index=days, columns=wide.columns).fillna(0.0).to_numpy()
+    held = wide.to_numpy()
+    out = np.zeros((len(days), wide.shape[1]))
+    edges = days.searchsorted(wide.index, side="right").tolist() + [len(days)]
+    for k, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
+        cols = np.flatnonzero(held[k])
+        if a == b or not len(cols):
             continue
-        growth = (1.0 + ret.loc[block]).cumprod().shift(1).fillna(1.0)
-        w = growth.mul(wide.loc[t0], axis=1)
-        out.loc[block] = w.div(w.sum(axis=1), axis=0).to_numpy()
+        growth = np.vstack([np.ones(len(cols)), np.cumprod(1.0 + ret[a:b - 1][:, cols], axis=0)])
+        w = growth * held[k, cols]
+        out[np.ix_(range(a, b), cols)] = w / w.sum(axis=1, keepdims=True)
+    out = pd.DataFrame(out, index=days, columns=wide.columns)
     return out.reindex(index)
 
 

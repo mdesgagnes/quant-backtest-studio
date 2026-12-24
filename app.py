@@ -5499,7 +5499,7 @@ with tabs[4]:
                      f"track {_f}'s own with a correlation of {_ck['correlation']:.4f}, an average gap of "
                      f"{_ck['gap_pa'] * 100:+.2f}% a year and a tracking error of "
                      f"{_ck['te_pa'] * 100:.2f}% a year (worst month {_ck['worst'] * 100:.2f}%).")
-            eyebrow("Held directly and through the fund")
+            eyebrow("Held directly and through the fund" + ("s" if len(_lfunds) > 1 else ""))
             _st = LT.split_table(res, _ares, _look, _lfunds, _sectors)
             _st = _st.loc[_st["Total"].abs().sort_values(ascending=False).index]
             _std = _st.copy()
